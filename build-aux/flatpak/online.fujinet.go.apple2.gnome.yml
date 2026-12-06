@@ -174,6 +174,6 @@ modules:
         commit: 25e8ddd139f9ebe02c55e94463e8b876ddd1afc1
         dest: third_party/applewin
       - type: git
-        url: https://github.com/tschak909/fujinet-firmware
-        commit: 0c9f00c16dff62d2b3c6b08821322f50642594db
+        url: https://github.com/FujiNetWIFI/fujinet-firmware
+        commit: a60742cafd06fe3b90ac100dbafc1c032f644ee1
         dest: third_party/fujinet-firmware

@@ -49,6 +49,13 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.13.0" date="2026-12-05">
+      <description>
+        <p>
+          The built-in FujiNet now runs fujinet-firmware master instead of a temporary branch. It reports a failed SmartPort write as an error, refuses writes past the end of a PO or 2MG image, turns Nagle off on TCP connections, fixes JSON query results that were appended to the previous one, and adds TLS:// sockets.
+        </p>
+      </description>
+    </release>
     <release version="0.12.0" date="2026-11-17">
       <description>
         <p>
