@@ -34,7 +34,8 @@ embeds it and every frontend lays it out natively.
 
 **Model ▸ Apple IIgs** runs a IIgs on KEGS: 1, 2.8, 8, 16, 32, 64 or 128 MHz or
 unlimited, 0 to 14 MB of expansion memory, ROM 01 (embedded) or ROM 03 (import
-your own), super hi-res with or without the border, Ensoniq sound, the ADB
+your own), super hi-res as the AppleColor RGB monitor showed it or in sharp pixels,
+with or without the border, Ensoniq sound, the ADB
 keyboard (left Alt is Command, right Alt is Option) and mouse (click the picture;
 Ctrl+End lets go), a saved battery RAM and clock, and two each of 3.5", 5.25" and hard
 disk drives. FujiNet is in slot 7 and answers standard and extended SmartPort

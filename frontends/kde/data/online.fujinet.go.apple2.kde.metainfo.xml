@@ -52,12 +52,23 @@
       <caption>FujiNet Golf on the emulated Apple IIgs</caption>
       <image>https://raw.githubusercontent.com/FujiNetWIFI/fujinet-go-apple2-desktop/v0.14.0/data/screenshots/kde/4_apple_iigs.png</image>
     </screenshot>
+    <screenshot>
+      <caption>The GS/OS Finder as the AppleColor RGB monitor shows it</caption>
+      <image>https://raw.githubusercontent.com/FujiNetWIFI/fujinet-go-apple2-desktop/v0.15.0/data/screenshots/kde/5_gsos.png</image>
+    </screenshot>
   </screenshots>
   <developer id="online.fujinet">
     <name>FujiNet</name>
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.15.0" date="2026-12-27">
+      <description>
+        <p>
+          The Apple IIgs is drawn as Apple's AppleColor RGB monitor showed it. GS/OS makes many of its colors from one-dot columns, which now blend, so the Finder's desktop is an even blue in place of stripes. Scan lines show, and in very large pictures the tube's dots. The new Monitor setting, with the Apple IIgs settings, goes back to sharp pixels.
+        </p>
+      </description>
+    </release>
     <release version="0.14.0" date="2026-12-27">
       <description>
         <p>
