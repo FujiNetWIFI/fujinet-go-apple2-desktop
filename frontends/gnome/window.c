@@ -60,6 +60,8 @@ static void apply_display_settings(Apple2Window *self)
     apple2_display_set_smooth(
         self->display,
         apple2session_get_int(self->session, "smooth_scaling", 0));
+    apple2_display_set_monitor(
+        self->display, apple2session_get_int(self->session, "iigs_monitor", 1));
 }
 
 /* ---- keyboard capture ---------------------------------------------------

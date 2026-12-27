@@ -21,6 +21,7 @@
 #include "DisplayView.h"
 #include "FrameFeed.h"
 #include "MouseGrab.h"
+#include "apple2crt.h"
 #include "apple2session.h"
 
 class DisplayWidget : public QRhiWidget, public DisplayView {
@@ -32,6 +33,7 @@ public:
     QWidget *widget() override { return this; }
     void setAspectMode(int mode) override;
     void setSmooth(bool smooth) override;
+    void setMonitor(bool on) override;
     MouseGrab &mouse() override { return m_mouse; }
 
 protected:
@@ -56,6 +58,8 @@ private:
     void onFrame();
     void updateActive();
     void rebuildTexture(int w, int h);
+    void rebuildBindings();
+    void makeBeam();
 
     apple2session *m_session;
     FrameFeed *m_feed;
@@ -70,13 +74,20 @@ private:
     int m_aspectMode = AspectTv43;
     bool m_smooth = false;
     bool m_smoothApplied = false;
+    /* The monitor: m_beam is what is drawn when it is not null, in place of
+     * m_frame. */
+    bool m_monitor = false;
+    std::unique_ptr<apple2crt, decltype(&apple2crt_free)> m_crt{ nullptr, apple2crt_free };
+    const uint32_t *m_beam = nullptr;
+    int m_beamW = 0;
+    int m_beamH = 0;
 
     QRhi *m_rhi = nullptr;
     std::unique_ptr<QRhiBuffer> m_ubuf;
     std::unique_ptr<QRhiTexture> m_tex;
     std::unique_ptr<QRhiSampler> m_nearest, m_linear;
     std::unique_ptr<QRhiShaderResourceBindings> m_srb;
-    std::unique_ptr<QRhiGraphicsPipeline> m_pipeline;
+    std::unique_ptr<QRhiGraphicsPipeline> m_pipeline, m_crtPipeline;
     int m_texW = 0;
     int m_texH = 0;
 };

@@ -204,13 +204,22 @@ QWidget *SettingsDialog::iigsBox()
             [setInt](int i) { setInt("iigs_hd_first", 0, i); });
     form->addRow(QStringLiteral("Start from"), boot);
 
+    auto *monitor = new QComboBox(box);
+    monitor->addItems({ QStringLiteral("AppleColor RGB"), QStringLiteral("Sharp pixels") });
+    monitor->setCurrentIndex(apple2session_get_int(m_session, "iigs_monitor", 1) ? 0 : 1);
+    connect(monitor, &QComboBox::currentIndexChanged, this, [this](int i) {
+        apple2session_set_int(m_session, "iigs_monitor", i == 0);
+        emit displayChanged();
+    });
+    form->addRow(QStringLiteral("Monitor"), monitor);
+
     auto *border = new QCheckBox(box);
     border->setChecked(apple2session_get_int(m_session, "iigs_border", 0));
     connect(border, &QCheckBox::toggled, this,
             [this](bool on) { apple2session_iigs_set_border(m_session, on); });
     form->addRow(QStringLiteral("Border"), border);
 
-    auto *note = new QLabel(QStringLiteral("Speed and Border apply at once. Its disk drives are in the "
+    auto *note = new QLabel(QStringLiteral("Speed, Monitor and Border apply at once. Its disk drives are in the "
                                            "Media menu."), box);
     note->setWordWrap(true);
     form->addRow(note);

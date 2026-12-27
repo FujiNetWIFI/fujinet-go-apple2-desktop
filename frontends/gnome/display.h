@@ -27,6 +27,8 @@ typedef enum {
 GtkWidget *apple2_display_new(apple2session *session);
 void apple2_display_set_aspect_mode(Apple2Display *self, Apple2AspectMode mode);
 void apple2_display_set_smooth(Apple2Display *self, gboolean smooth);
+/* Draw a IIgs as its AppleColor RGB Monitor does (apple2crt.h). */
+void apple2_display_set_monitor(Apple2Display *self, gboolean on);
 /* The mouse belongs to the IIgs: hidden, its movement sent to the machine. A
  * click on the picture captures it (only a IIgs has one); Ctrl+End or the
  * middle button lets it go. "capture-changed" says when. */

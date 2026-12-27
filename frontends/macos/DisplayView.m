@@ -34,7 +34,8 @@
  * DisplayGlue.h (the session's functions, the frame size, the picture shape)
  * and, where a machine has a pointer device, the extras it includes
  * (FN_EXTRA_IVARS, FN_EXTRA_METHODS with an extraInit method) and, for a
- * whole-number scale mode, FN_SNAP_SIZE (fn_snap_size in the glue).
+ * whole-number scale mode, FN_SNAP_SIZE (fn_snap_size in the glue). FN_CRT
+ * adds the Apple IIgs's monitor (apple2crt.h).
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -88,6 +89,43 @@ static NSString *const kShaderSource =
      "  return float4(t.sample(s, uv).rgb, 1.0);\n"
      "}\n";
 
+#ifdef FN_CRT
+/* The glass of the AppleColor RGB Monitor: apple2crt_shade() in core/src/crt.c
+ * has the explanations, and must stay the same as this. u is the beam
+ * picture's size and the texture's; the picture's own uv comes from vmain
+ * with a scale of 1. */
+static NSString *const kCrtSource =
+    @"#include <metal_stdlib>\n"
+     "using namespace metal;\n"
+     "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+     "struct Crt { float4 size; float4 spot; float4 triads; };\n"
+     "static float3 toLinear(float3 v) {\n"
+     "  return mix(v / 12.92, pow((v + 0.055) / 1.055, float3(2.4)), step(float3(0.04045), v));\n"
+     "}\n"
+     "static float3 toSrgb(float3 l) {\n"
+     "  return mix(l * 12.92, 1.055 * pow(l, float3(1.0 / 2.4)) - 0.055, step(float3(0.0031308), l));\n"
+     "}\n"
+     "fragment float4 fcrt(VOut in [[stage_in]], constant Crt &c [[buffer(0)]],\n"
+     "                     texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+     "  float x = clamp(in.uv.x * c.size.x, 0.5, c.size.x - 0.5) / c.size.z;\n"
+     "  float line = in.uv.y * c.spot.x;\n"
+     "  float first = floor(line - 0.5) - 1.0;\n"
+     "  float3 l = float3(0.0);\n"
+     "  for (int i = 0; i < 4; i++) {\n"
+     "    float centre = first + float(i) + 0.5;\n"
+     "    float d = centre - line;\n"
+     "    float y = clamp(centre, 0.5, c.spot.x - 0.5) / c.size.w;\n"
+     "    l += toLinear(t.sample(s, float2(x, y)).rgb) * exp(c.spot.y * d * d);\n"
+     "  }\n"
+     "  l *= c.spot.z;\n"
+     "  float3 a = 6.2831853 * (in.uv.x * c.triads.x + float3(0.0, 1.0, 2.0) / 3.0);\n"
+     "  float b = 6.2831853 * in.uv.y * c.triads.y * 0.8660254;\n"
+     "  float3 m = (cos(a) + 2.0 * cos(a / 2.0) * cos(b)) / 1.5;\n"
+     "  float3 amp = clamp((1.0 - l) / max(2.0 * l, float3(1e-6)), float3(0.0), float3(c.spot.w));\n"
+     "  return float4(toSrgb(saturate(l * (1.0 + amp * m))), 1.0);\n"
+     "}\n";
+#endif
+
 @implementation FN_VIEW {
     FN_SESSION *_session;
     CVDisplayLinkRef _link;
@@ -111,6 +149,16 @@ static NSString *const kShaderSource =
     int _texNext;
     int _texLast;                    /* the texture holding the newest frame, -1 none */
     dispatch_semaphore_t _inflight;
+
+#ifdef FN_CRT
+    /* The monitor (the link thread's, but for the flags). _beamW is 0 while the
+     * frame itself is what is drawn; the beam's textures take _tex's turns. */
+    _Atomic int _monitor, _monitorChanged;
+    apple2crt *_crt;
+    int _beamW, _beamH;
+    id<MTLRenderPipelineState> _crtPipeline;
+    id<MTLTexture> _beamTex[TEX_COUNT];
+#endif
 
     /* Fallback path */
     uint32_t *_shown;                /* what drawRect: draws (a snapshot of _fb) */
@@ -139,6 +187,10 @@ static CVReturn displayCallback(CVDisplayLinkRef link, const CVTimeStamp *now,
     atomic_init(&_smooth, 0);
     atomic_init(&_redraw, 1);
     atomic_init(&_frameCount, 0);
+#ifdef FN_CRT
+    atomic_init(&_monitor, 0);
+    atomic_init(&_monitorChanged, 0);
+#endif
     _fbLock = OS_UNFAIR_LOCK_INIT;
     _width = FN_FB_W;
     _texLast = -1;
@@ -209,8 +261,56 @@ static CVReturn displayCallback(CVDisplayLinkRef link, const CVTimeStamp *now,
         if (!_tex[i]) return NO;
     }
     _inflight = dispatch_semaphore_create(TEX_COUNT);
+#ifdef FN_CRT
+    [self buildCrt:lib textures:td];
+#endif
     return YES;
 }
+
+#ifdef FN_CRT
+/* Without it (_crtPipeline nil) the pixels are drawn plain. */
+- (void)buildCrt:(id<MTLLibrary>)lib textures:(MTLTextureDescriptor *)td
+{
+    NSError *err = nil;
+    id<MTLLibrary> crt = [_device newLibraryWithSource:kCrtSource options:nil error:&err];
+    if (!crt) {
+        NSLog(@"the monitor's shader: %@", err);
+        return;
+    }
+    td.width = APPLE2CRT_MAX_WIDTH;
+    td.height = APPLE2CRT_MAX_LINES;
+    for (int i = 0; i < TEX_COUNT; i++) {
+        _beamTex[i] = [_device newTextureWithDescriptor:td];
+        if (!_beamTex[i]) return;
+    }
+    MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
+    pd.vertexFunction = [lib newFunctionWithName:@"vmain"];
+    pd.fragmentFunction = [crt newFunctionWithName:@"fcrt"];
+    pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    _crtPipeline = [_device newRenderPipelineStateWithDescriptor:pd error:&err];
+    if (!_crtPipeline) NSLog(@"the monitor's shader: %@", err);
+}
+
+/* The beam's picture of the newest frame into texture idx; NO to draw the
+ * frame itself. */
+- (BOOL)uploadBeam:(int)idx
+{
+    const uint32_t *beam = NULL;
+    if (_crtPipeline && atomic_load(&_monitor) && fn_crt_wanted(_session)) {
+        if (!_crt) _crt = apple2crt_new();
+        if (_crt) beam = apple2crt_beam(_crt, _fb, _width, _height, &_beamW, &_beamH);
+    }
+    if (!beam) {
+        _beamW = _beamH = 0;
+        return NO;
+    }
+    [_beamTex[idx] replaceRegion:MTLRegionMake2D(0, 0, _beamW, _beamH)
+                     mipmapLevel:0
+                       withBytes:beam
+                     bytesPerRow:(NSUInteger)_beamW * 4];
+    return YES;
+}
+#endif
 
 /* The root layer: Metal, opaque, synced to the display. */
 - (CALayer *)makeBackingLayer
@@ -366,6 +466,9 @@ static CVReturn displayCallback(CVDisplayLinkRef link, const CVTimeStamp *now,
     if (_cs) CGColorSpaceRelease(_cs);
     free(_fb);
     free(_shown);
+#ifdef FN_CRT
+    apple2crt_free(_crt);
+#endif
 }
 
 /* ---- the link's thread -------------------------------------------------------- */
@@ -454,6 +557,10 @@ static CVReturn displayCallback(CVDisplayLinkRef link, const CVTimeStamp *now,
 - (void)drawMetalNewFrame:(BOOL)fresh
 {
     const BOOL redraw = atomic_exchange(&_redraw, 0) != 0;
+#ifdef FN_CRT
+    /* the last frame again, drawn the other way */
+    if (_texLast >= 0 && atomic_exchange(&_monitorChanged, 0)) fresh = YES;
+#endif
     if (!fresh && !(redraw && _texLast >= 0)) {
         if (redraw) atomic_store(&_redraw, 1);   /* nothing to show yet */
         return;
@@ -472,6 +579,9 @@ static CVReturn displayCallback(CVDisplayLinkRef link, const CVTimeStamp *now,
         }
         const int idx = _texNext;
         _texNext = (_texNext + 1) % TEX_COUNT;
+#ifdef FN_CRT
+        if (![self uploadBeam:idx])
+#endif
         [_tex[idx] replaceRegion:MTLRegionMake2D(0, 0, _width, _height)
                      mipmapLevel:0
                        withBytes:_fb
@@ -510,6 +620,19 @@ static CVReturn displayCallback(CVDisplayLinkRef link, const CVTimeStamp *now,
     [enc setFragmentBytes:u length:sizeof u atIndex:0];
     [enc setFragmentTexture:_tex[_texLast] atIndex:0];
     [enc setFragmentSamplerState:(atomic_load(&_smooth) ? _linear : _nearest) atIndex:0];
+#ifdef FN_CRT
+    if (_beamW) {
+        const float whole[4] = { 1, 1, 1, 1 };
+        struct { float size[4]; apple2crt_params p; } c = {
+            { (float)_beamW, (float)_beamH, APPLE2CRT_MAX_WIDTH, APPLE2CRT_MAX_LINES }, { 0 } };
+        apple2crt_get_params(_crt, (int)r.size.width, (int)r.size.height, &c.p);
+        [enc setRenderPipelineState:_crtPipeline];
+        [enc setVertexBytes:whole length:sizeof whole atIndex:0];
+        [enc setFragmentBytes:&c length:sizeof c atIndex:0];
+        [enc setFragmentTexture:_beamTex[_texLast] atIndex:0];
+        [enc setFragmentSamplerState:_linear atIndex:0];
+    }
+#endif
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
 
@@ -537,6 +660,14 @@ static CVReturn displayCallback(CVDisplayLinkRef link, const CVTimeStamp *now,
     atomic_store(&_redraw, 1);
     [self setNeedsDisplay:YES];
 }
+
+#ifdef FN_CRT
+- (void)setMonitor:(BOOL)on
+{
+    if (atomic_exchange(&_monitor, on ? 1 : 0) == (on ? 1 : 0)) return;
+    atomic_store(&_monitorChanged, 1);
+}
+#endif
 
 /* ---- the fallback: CoreGraphics ----------------------------------------------- */
 

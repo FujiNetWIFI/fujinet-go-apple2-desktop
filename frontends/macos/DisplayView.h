@@ -14,6 +14,8 @@
 - (void)stop;
 - (void)setAspectMode:(int)mode;
 - (void)setSmooth:(BOOL)smooth;
+/* Draw a IIgs as its AppleColor RGB Monitor does (apple2crt.h). */
+- (void)setMonitor:(BOOL)on;
 /* The mouse belongs to the IIgs: hidden and pinned, its movement sent to the
  * machine. A click on the picture captures it (only a IIgs has one);
  * Control+End, the middle button or the window losing the keyboard lets it go.

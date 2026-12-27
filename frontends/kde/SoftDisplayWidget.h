@@ -27,6 +27,7 @@ public:
     QWidget *widget() override { return this; }
     void setAspectMode(int mode) override;
     void setSmooth(bool smooth) override;
+    void setMonitor(bool) override { }      /* too slow without a GPU */
     MouseGrab &mouse() override { return m_mouse; }
 
 protected:

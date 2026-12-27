@@ -16,8 +16,9 @@ HWND apple2_display_create(HWND parent, apple2session *session);
 /* Stops the render thread; call before the parent is destroyed. */
 void apple2_display_destroy(void);
 /* aspect: 0 TV (4:3), 1 square pixels, 2 integer scale; smooth: bilinear
- * (else sharp pixels). Safe from any thread. */
-void apple2_display_set_options(int aspect, int smooth);
+ * (else sharp pixels); monitor: a IIgs as its AppleColor RGB Monitor shows it
+ * (apple2crt.h; Direct3D only). Safe from any thread. */
+void apple2_display_set_options(int aspect, int smooth, int monitor);
 /* Where the picture is inside the display window. */
 RECT apple2_display_shown_rect(void);
 /* "Direct3D 11", "Direct3D 11 (WARP)" or "GDI": what is drawing. */

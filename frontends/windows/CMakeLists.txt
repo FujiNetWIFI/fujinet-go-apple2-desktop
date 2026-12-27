@@ -49,3 +49,11 @@ target_link_options(fujinet-go-apple2-windows PRIVATE
   -static -static-libgcc -static-libstdc++)
 
 install(TARGETS fujinet-go-apple2-windows RUNTIME DESTINATION bin)
+
+# The monitor's shader against its reference in C; skips without Direct3D 11.
+add_executable(crt_hlsl_test crt_hlsl_test.c)
+target_link_libraries(crt_hlsl_test PRIVATE apple2session d3d11 gdi32 user32 dwmapi)
+target_compile_options(crt_hlsl_test PRIVATE -Wall -Wextra)
+target_link_options(crt_hlsl_test PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME crt_hlsl COMMAND crt_hlsl_test)
+set_tests_properties(crt_hlsl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)

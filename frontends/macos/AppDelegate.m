@@ -121,6 +121,7 @@ static const option_row kOptionRows[] = {
 {
     [_display setAspectMode:apple2session_get_int(_session, "aspect_mode", 0)];
     [_display setSmooth:apple2session_get_int(_session, "smooth_scaling", 0)];
+    [_display setMonitor:apple2session_get_int(_session, "iigs_monitor", 1) != 0];
 }
 
 /* ---- actions ------------------------------------------------------------- */
@@ -490,6 +491,12 @@ static const option_row kOptionRows[] = {
     [self setMachineInt:"iigs_hd_first" fallback:0 value:(int)sender.indexOfSelectedItem];
 }
 
+- (void)iigsMonitorChanged:(NSPopUpButton *)sender
+{
+    apple2session_set_int(_session, "iigs_monitor", sender.indexOfSelectedItem == 0);
+    [self applyDisplaySettings];
+}
+
 - (void)iigsBorderChanged:(NSButton *)sender
 {
     apple2session_iigs_set_border(_session, sender.state == NSControlStateValueOn);
@@ -526,6 +533,10 @@ static const option_row kOptionRows[] = {
            [self iigsPopUp:@[ @"FujiNet", @"Hard disk image" ]
                   selected:apple2session_get_int(_session, "iigs_hd_first", 0) != 0
                     action:@selector(iigsBootChanged:)] ],
+        @[ [NSTextField labelWithString:@"Monitor"],
+           [self iigsPopUp:@[ @"AppleColor RGB", @"Sharp pixels" ]
+                  selected:apple2session_get_int(_session, "iigs_monitor", 1) == 0
+                    action:@selector(iigsMonitorChanged:)] ],
         @[ [NSTextField labelWithString:@"Border"], border ],
     ];
 }

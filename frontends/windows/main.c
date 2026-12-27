@@ -137,7 +137,8 @@ static void apply_display_settings(void)
                                           ASPECT_TV43);
     g_smooth = apple2session_get_int(g_session, "smooth_scaling", 0);
     g_scanlines = apple2session_get_int(g_session, "scanlines", 1);
-    apple2_display_set_options(g_aspect_mode, g_smooth);
+    apple2_display_set_options(g_aspect_mode, g_smooth,
+                               apple2session_get_int(g_session, "iigs_monitor", 1));
 }
 
 static void restart_session(void)
@@ -356,6 +357,10 @@ static HMENU build_iigs_menu(void)
     AppendMenuA(sub, MF_STRING, IDM_IIGS_BOOT_BASE, "&FujiNet");
     AppendMenuA(sub, MF_STRING, IDM_IIGS_BOOT_BASE + 1, "&Hard disk image");
     AppendMenuA(menu, MF_POPUP, (UINT_PTR)sub, "Start &From");
+    sub = CreatePopupMenu();
+    AppendMenuA(sub, MF_STRING, IDM_IIGS_MONITOR, "&AppleColor RGB");
+    AppendMenuA(sub, MF_STRING, IDM_IIGS_MONITOR + 1, "Sharp &pixels");
+    AppendMenuA(menu, MF_POPUP, (UINT_PTR)sub, "Mo&nitor");
     AppendMenuA(menu, MF_STRING, IDM_IIGS_BORDER, "&Border");
     return menu;
 }
@@ -406,6 +411,8 @@ static void sync_iigs_menus(void)
                        IDM_IIGS_ROM_BASE + (apple2session_get_int(g_session, "iigs_rom", 1) == 3), MF_BYCOMMAND);
     CheckMenuRadioItem(g_menu, IDM_IIGS_BOOT_BASE, IDM_IIGS_BOOT_BASE + 1,
                        IDM_IIGS_BOOT_BASE + (apple2session_get_int(g_session, "iigs_hd_first", 0) != 0), MF_BYCOMMAND);
+    CheckMenuRadioItem(g_menu, IDM_IIGS_MONITOR, IDM_IIGS_MONITOR + 1,
+                       IDM_IIGS_MONITOR + (apple2session_get_int(g_session, "iigs_monitor", 1) == 0), MF_BYCOMMAND);
     CheckMenuItem(g_menu, IDM_IIGS_BORDER, MF_BYCOMMAND |
                   (apple2session_get_int(g_session, "iigs_border", 0) ? MF_CHECKED : MF_UNCHECKED));
 }
@@ -553,8 +560,8 @@ static void insert_disk(HWND hwnd, int drive)
         notice("Power cycle to use the hard disk");
 }
 
-/* A IIgs menu entry; 0 when cmd is not one. The speed and the border apply at
- * once, the rest across a restart. */
+/* A IIgs menu entry; 0 when cmd is not one. The speed, the monitor and the border
+ * apply at once, the rest across a restart. */
 static int iigs_command(HWND hwnd, UINT cmd)
 {
     const char *key = NULL;
@@ -564,6 +571,9 @@ static int iigs_command(HWND hwnd, UINT cmd)
         apple2session_iigs_set_speed(g_session, (int)(cmd - IDM_IIGS_SPEED_BASE));
     } else if (cmd == IDM_IIGS_BORDER) {
         apple2session_iigs_set_border(g_session, !apple2session_get_int(g_session, "iigs_border", 0));
+    } else if (cmd == IDM_IIGS_MONITOR || cmd == IDM_IIGS_MONITOR + 1) {
+        apple2session_set_int(g_session, "iigs_monitor", cmd == IDM_IIGS_MONITOR);
+        apply_display_settings();
     } else if (cmd >= IDM_IIGS_INSERT && cmd < IDM_IIGS_INSERT + APPLE2_IIGS_DRIVES) {
         insert_disk(hwnd, (int)(cmd - IDM_IIGS_INSERT));
     } else if (cmd >= IDM_IIGS_EJECT && cmd < IDM_IIGS_EJECT + APPLE2_IIGS_DRIVES) {
@@ -1014,7 +1024,8 @@ static void on_command(HWND hwnd, UINT cmd)
         g_aspect_mode = (int)(cmd - IDM_ASPECT_BASE);
         apple2session_set_int(g_session, "aspect_mode", g_aspect_mode);
         sync_menu_checks();
-        apple2_display_set_options(g_aspect_mode, g_smooth);
+        apple2_display_set_options(g_aspect_mode, g_smooth,
+                               apple2session_get_int(g_session, "iigs_monitor", 1));
         return;
     }
 
@@ -1040,7 +1051,8 @@ static void on_command(HWND hwnd, UINT cmd)
         apple2session_set_int(g_session, "smooth_scaling", g_smooth);
         restart_session();
         sync_menu_checks();
-        apple2_display_set_options(g_aspect_mode, g_smooth);
+        apple2_display_set_options(g_aspect_mode, g_smooth,
+                               apple2session_get_int(g_session, "iigs_monitor", 1));
         break;
     case IDM_FULLSCREEN: toggle_fullscreen(hwnd); break;
     case IDM_CONTROLLERS: open_controllers(); break;
@@ -1187,7 +1199,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (!g_hwnd)
         return 1;
     sync_menu_checks();
-    apple2_display_set_options(g_aspect_mode, g_smooth);
+    apple2_display_set_options(g_aspect_mode, g_smooth,
+                               apple2session_get_int(g_session, "iigs_monitor", 1));
     /* F1 is not bound by the machine here; Help opens the window's topic */
     apple2_help_set_context(g_hwnd, "main", 0);
     g_display = apple2_display_create(g_hwnd, g_session);

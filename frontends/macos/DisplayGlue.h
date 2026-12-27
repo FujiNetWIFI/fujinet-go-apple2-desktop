@@ -9,6 +9,7 @@
 
 #include <stdatomic.h>
 
+#include "apple2crt.h"
 #include "apple2session.h"
 
 /* The keyboard path the machine window and the Controllers panel share
@@ -33,6 +34,10 @@
     int _button;                             \
     double _dx, _dy;      /* movement not yet a whole step */
 #define FN_EXTRA_METHODS "DisplayExtras.inc"
+
+/* The IIgs is drawn as its monitor shows it (apple2crt.h). */
+#define FN_CRT 1
+static inline BOOL fn_crt_wanted(FN_SESSION *s) { return apple2session_is_iigs(s) != 0; }
 
 /* Whole-number scaling in mode 2. */
 #define FN_SNAP_SIZE 1

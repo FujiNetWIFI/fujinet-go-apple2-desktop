@@ -13,7 +13,8 @@
  *   The pixel shader is sharp bilinear by default: nearest-neighbour inside
  *   each console pixel, a one-screen-pixel blend at its edges, so a
  *   non-integer scale shows even pixels with no shimmer and no blur. Smooth
- *   Scaling swaps it for plain bilinear.
+ *   Scaling swaps it for plain bilinear. A IIgs has the shader of its monitor
+ *   instead (apple2crt.h).
  *
  *   The shaders are compiled at start by d3dcompiler_47.dll, which every
  *   Windows 10 and 11 carries; it is loaded, not imported, so the exe still
@@ -33,6 +34,7 @@
 #include <initguid.h>   /* defines the IIDs below, in this one file */
 
 #include "display.h"
+#include "apple2crt.h"
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -51,6 +53,8 @@ static const char k_hlsl[] =
     "cbuffer C : register(b0) {\n"
     "    float4 sizes;   /* frame wh, viewport wh */\n"
     "    float4 tex_wh;  /* texture wh, smooth, 0 */\n"
+    "    float4 spot;    /* the monitor: lines, k, gain, mask */\n"
+    "    float4 triads;  /* periods across, down */\n"
     "};\n"
     "Texture2D tex : register(t0);\n"
     "SamplerState smp : register(s0);\n"
@@ -76,6 +80,35 @@ static const char k_hlsl[] =
     "    /* never blend in a row below the frame: the texture is taller */\n"
     "    p = clamp(p, 0.5, sizes.xy - 0.5);\n"
     "    return float4(tex.Sample(smp, p / tex_wh.xy).rgb, 1.0);\n"
+    "}\n"
+    "/* The AppleColor RGB Monitor's glass: apple2crt_shade() in core/src/crt.c has\n"
+    "   the explanations, and must stay the same as this. */\n"
+    "float3 to_linear(float3 v)\n"
+    "{\n"
+    "    return lerp(v / 12.92, pow(abs(v + 0.055) / 1.055, 2.4), step(0.04045, v));\n"
+    "}\n"
+    "float3 to_srgb(float3 l)\n"
+    "{\n"
+    "    return lerp(l * 12.92, 1.055 * pow(abs(l), 1.0 / 2.4) - 0.055, step(0.0031308, l));\n"
+    "}\n"
+    "float4 crt(V i) : SV_Target\n"
+    "{\n"
+    "    float x = clamp(i.uv.x * sizes.x, 0.5, sizes.x - 0.5) / tex_wh.x;\n"
+    "    float ln = i.uv.y * spot.x;\n"
+    "    float first = floor(ln - 0.5) - 1.0;\n"
+    "    float3 l = 0;\n"
+    "    [unroll] for (int n = 0; n < 4; n++) {\n"
+    "        float centre = first + n + 0.5;\n"
+    "        float d = centre - ln;\n"
+    "        float y = clamp(centre, 0.5, spot.x - 0.5) / tex_wh.y;\n"
+    "        l += to_linear(tex.SampleLevel(smp, float2(x, y), 0).rgb) * exp(spot.y * d * d);\n"
+    "    }\n"
+    "    l *= spot.z;\n"
+    "    float3 a = 6.2831853 * (i.uv.x * triads.x + float3(0, 1, 2) / 3.0);\n"
+    "    float b = 6.2831853 * i.uv.y * triads.y * 0.8660254;\n"
+    "    float3 m = (cos(a) + 2.0 * cos(a / 2.0) * cos(b)) / 1.5;\n"
+    "    float3 amp = clamp((1.0 - l) / max(2.0 * l, 1e-6), 0.0, spot.w);\n"
+    "    return float4(to_srgb(saturate(l * (1.0 + amp * m))), 1.0);\n"
     "}\n";
 
 typedef enum { MODE_NONE, MODE_D3D, MODE_GDI } display_mode;
@@ -86,6 +119,7 @@ static HANDLE g_thread;
 static volatile LONG g_running;
 static volatile LONG g_width, g_height;       /* the client, from WM_SIZE */
 static volatile LONG g_aspect, g_smooth;   /* aspect: 0 TV 4:3, 1 square, 2 integer */
+static volatile LONG g_monitor;
 static volatile LONG g_shown_w, g_shown_h;  /* the newest frame's size */
 static display_mode g_mode;
 static int g_warp;
@@ -99,6 +133,11 @@ static ID3D11Texture2D *g_tex;
 static ID3D11ShaderResourceView *g_srv;
 static ID3D11VertexShader *g_vs;
 static ID3D11PixelShader *g_ps;
+static ID3D11PixelShader *g_crt_ps;         /* NULL if it does not compile */
+static ID3D11Texture2D *g_beam_tex;         /* apple2crt_beam()'s picture */
+static ID3D11ShaderResourceView *g_beam_srv;
+static apple2crt *g_crt;
+static int g_beam_w, g_beam_h;              /* 0: draw the frame itself */
 static ID3D11SamplerState *g_smp;
 static ID3D11Buffer *g_cb;
 static HANDLE g_waitable;
@@ -167,6 +206,9 @@ static void d3d_release(void)
     RELEASE(g_tex);
     RELEASE(g_vs);
     RELEASE(g_ps);
+    RELEASE(g_crt_ps);
+    RELEASE(g_beam_srv);
+    RELEASE(g_beam_tex);
     RELEASE(g_smp);
     RELEASE(g_cb);
     RELEASE(g_swap);
@@ -301,6 +343,11 @@ static int d3d_init(int warp)
         if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &g_tex)) ||
             FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_tex, NULL, &g_srv)))
             goto fail;
+        td.Width = APPLE2CRT_MAX_WIDTH;
+        td.Height = APPLE2CRT_MAX_LINES;
+        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &g_beam_tex)) ||
+            FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_beam_tex, NULL, &g_beam_srv)))
+            goto fail;
     }
     {
         D3D11_SAMPLER_DESC sd;
@@ -314,7 +361,7 @@ static int d3d_init(int warp)
     {
         D3D11_BUFFER_DESC bd;
         memset(&bd, 0, sizeof bd);
-        bd.ByteWidth = 32;
+        bd.ByteWidth = 64;
         bd.Usage = D3D11_USAGE_DYNAMIC;
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -327,6 +374,11 @@ static int d3d_init(int warp)
         FAILED(ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(psb),
                                               ID3D10Blob_GetBufferSize(psb), NULL, &g_ps)))
         goto fail;
+    RELEASE(psb);
+    if (compile("crt", "ps_4_0", &psb) != 0 ||
+        FAILED(ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(psb),
+                                              ID3D10Blob_GetBufferSize(psb), NULL, &g_crt_ps)))
+        fprintf(stderr, "display: no monitor shader; plain pixels instead\n");
 
     RELEASE(vsb);
     RELEASE(psb);
@@ -362,14 +414,30 @@ static int d3d_resize(void)
     return make_target();
 }
 
-static void d3d_upload(const uint32_t *fb, int fbw, int lines)
+static void upload(ID3D11Texture2D *tex, const uint32_t *fb, int fbw, int lines)
 {
     D3D11_MAPPED_SUBRESOURCE m;
-    if (FAILED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+    if (FAILED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
         return;
     for (int y = 0; y < lines; y++)
         memcpy((uint8_t *)m.pData + (size_t)y * m.RowPitch, fb + (size_t)y * fbw, (size_t)fbw * 4);
-    ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_tex, 0);
+    ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)tex, 0);
+}
+
+/* The frame, or for a IIgs with its monitor on, the beam's picture of it. */
+static void d3d_upload(const uint32_t *fb, int fbw, int lines)
+{
+    const uint32_t *beam = NULL;
+    if (g_monitor && g_crt_ps && apple2session_is_iigs(g_session)) {
+        if (!g_crt) g_crt = apple2crt_new();
+        if (g_crt) beam = apple2crt_beam(g_crt, fb, fbw, lines, &g_beam_w, &g_beam_h);
+    }
+    if (beam) {
+        upload(g_beam_tex, beam, g_beam_w, g_beam_h);
+    } else {
+        g_beam_w = g_beam_h = 0;
+        upload(g_tex, fb, fbw, lines);
+    }
 }
 
 static HRESULT d3d_draw(int fbw, int lines)
@@ -400,15 +468,24 @@ static HRESULT d3d_draw(int fbw, int lines)
             c[5] = FB_H;
             c[6] = g_smooth ? 1.0f : 0.0f;
             c[7] = 0;
+            if (g_beam_w) {
+                apple2crt_params p;
+                c[0] = (float)g_beam_w;
+                c[1] = (float)g_beam_h;
+                c[4] = APPLE2CRT_MAX_WIDTH;
+                c[5] = APPLE2CRT_MAX_LINES;
+                apple2crt_get_params(g_crt, pic.right - pic.left, pic.bottom - pic.top, &p);
+                memcpy(c + 8, &p, sizeof p);
+            }
             ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cb, 0);
         }
         ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp);
         ID3D11DeviceContext_IASetPrimitiveTopology(g_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ID3D11DeviceContext_IASetInputLayout(g_ctx, NULL);
         ID3D11DeviceContext_VSSetShader(g_ctx, g_vs, NULL, 0);
-        ID3D11DeviceContext_PSSetShader(g_ctx, g_ps, NULL, 0);
+        ID3D11DeviceContext_PSSetShader(g_ctx, g_beam_w ? g_crt_ps : g_ps, NULL, 0);
         ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 0, 1, &g_cb);
-        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &g_srv);
+        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, g_beam_w ? &g_beam_srv : &g_srv);
         ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 1, &g_smp);
         ID3D11DeviceContext_Draw(g_ctx, 3, 0);
     }
@@ -435,6 +512,7 @@ static DWORD WINAPI render_thread(LPVOID arg)
     static uint32_t fb[FB_W * FB_H];
     uint64_t serial = 0;
     int lines = 0, fbw = 0;
+    LONG monitor = 0;
     unsigned presents = 0, frames = 0;
     DWORD since = GetTickCount();
     const int fps = getenv("APPLE2_FPS") != NULL;
@@ -443,7 +521,7 @@ static DWORD WINAPI render_thread(LPVOID arg)
     join_mmcss();
     while (InterlockedCompareExchange(&g_running, 1, 1)) {
         HRESULT hr;
-        int w, h;
+        int w, h, fresh;
         if (g_waitable)
             WaitForSingleObjectEx(g_waitable, 100, TRUE);
         if (!IsWindowVisible(g_hwnd) || IsIconic(GetAncestor(g_hwnd, GA_ROOT))) {
@@ -453,11 +531,15 @@ static DWORD WINAPI render_thread(LPVOID arg)
         tick();
         if (d3d_resize() != 0)
             goto lost;
-        if (apple2session_copy_frame(g_session, fb, &serial, &w, &h)) {
+        fresh = apple2session_copy_frame(g_session, fb, &serial, &w, &h);
+        if (fresh) {
             fbw = w > FB_W ? FB_W : w;
             lines = h > FB_H ? FB_H : h;
-            d3d_upload(fb, fbw, lines);
             frames++;
+        }
+        if (lines > 0 && (fresh || monitor != g_monitor)) {
+            monitor = g_monitor;
+            d3d_upload(fb, fbw, lines);
         }
         if (lines > 0) {
             hr = d3d_draw(fbw, lines);
@@ -486,6 +568,8 @@ lost:
         serial = 0;
     }
     d3d_release();
+    apple2crt_free(g_crt);
+    g_crt = NULL;
     return 0;
 }
 
@@ -625,8 +709,9 @@ const char *apple2_display_renderer(void)
     return "GDI";
 }
 
-void apple2_display_set_options(int aspect, int smooth)
+void apple2_display_set_options(int aspect, int smooth, int monitor)
 {
+    InterlockedExchange(&g_monitor, monitor != 0);
     InterlockedExchange(&g_aspect, aspect);
     InterlockedExchange(&g_smooth, smooth != 0);
     if (g_hwnd && g_mode != MODE_D3D)

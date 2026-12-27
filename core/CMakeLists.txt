@@ -201,6 +201,7 @@ add_custom_command(
 add_library(apple2session STATIC
   applewin/apple2_host.cpp
   src/session.c
+  src/crt.c
   src/machine.c
   src/iigs_keys.c
   src/settings.c
@@ -319,6 +320,11 @@ add_executable(audioring_test tests/audioring_test.c)
 target_include_directories(audioring_test PRIVATE applewin)
 target_compile_definitions(audioring_test PRIVATE AUDIORING_HEADER="audioring_s16.h")
 add_test(NAME audioring COMMAND audioring_test)
+
+# The Apple IIgs's monitor (include/apple2crt.h)
+add_executable(crt_test tests/crt_test.c)
+target_link_libraries(crt_test apple2session)
+add_test(NAME crt COMMAND crt_test)
 
 add_executable(video_test tests/video_test.c)
 target_link_libraries(video_test apple2session)

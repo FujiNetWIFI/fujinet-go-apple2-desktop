@@ -39,6 +39,7 @@
 #define IDM_IIGS_ROM_BASE   2000
 #define IDM_IIGS_BOOT_BASE  2010
 #define IDM_IIGS_BORDER     2020
+#define IDM_IIGS_MONITOR    2021    /* AppleColor RGB, sharp pixels */
 #define IDM_IIGS_INSERT     2030    /* + drive */
 #define IDM_IIGS_EJECT      2040
 

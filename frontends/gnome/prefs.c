@@ -602,6 +602,16 @@ static void iigs_boot_changed(GObject *row, GParamSpec *pspec, gpointer user_dat
                          (int)adw_combo_row_get_selected(ADW_COMBO_ROW(row)));
 }
 
+static void iigs_monitor_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
+{
+    PrefsState *state = user_data;
+    (void)pspec;
+    apple2session_set_int(state->session, "iigs_monitor",
+                          adw_combo_row_get_selected(ADW_COMBO_ROW(row)) == 0);
+    if (state->display_changed)
+        state->display_changed(state->window);
+}
+
 static void iigs_border_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
 {
     (void)pspec;
@@ -612,6 +622,7 @@ static void iigs_border_changed(GObject *row, GParamSpec *pspec, gpointer user_d
 static GtkWidget *iigs_group(PrefsState *state)
 {
     static const char *const boots[] = { "FujiNet", "Hard disk image", NULL };
+    static const char *const monitors[] = { "AppleColor RGB", "Sharp pixels", NULL };
     AdwPreferencesGroup *group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
     apple2session *s = state->session;
     GtkStringList *names;
@@ -621,7 +632,7 @@ static GtkWidget *iigs_group(PrefsState *state)
 
     adw_preferences_group_set_title(group, "Apple IIgs");
     adw_preferences_group_set_description(
-        group, "Speed and Border apply at once. Its disk drives are in the main menu.");
+        group, "Speed, Monitor and Border apply at once. Its disk drives are in the main menu.");
 
     names = gtk_string_list_new(NULL);
     for (i = 0; (name = apple2session_iigs_speed_name(i)); i++)
@@ -649,6 +660,11 @@ static GtkWidget *iigs_group(PrefsState *state)
         "Which of the slot 7 disks comes first", gtk_string_list_new(boots),
         apple2session_get_int(s, "iigs_hd_first", 0) != 0,
         G_CALLBACK(iigs_boot_changed), state));
+
+    adw_preferences_group_add(group, iigs_combo("Monitor",
+        "GS/OS counts on the AppleColor RGB to blend its colours",
+        gtk_string_list_new(monitors), apple2session_get_int(s, "iigs_monitor", 1) == 0,
+        G_CALLBACK(iigs_monitor_changed), state));
 
     row = adw_switch_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Border");

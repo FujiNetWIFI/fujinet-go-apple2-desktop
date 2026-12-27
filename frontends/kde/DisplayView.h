@@ -24,6 +24,8 @@ public:
     virtual QWidget *widget() = 0;
     virtual void setAspectMode(int mode) = 0;
     virtual void setSmooth(bool smooth) = 0;
+    /* draw a IIgs as its AppleColor RGB Monitor does (apple2crt.h) */
+    virtual void setMonitor(bool on) = 0;
     /* the IIgs's mouse: a click on the picture captures it */
     virtual MouseGrab &mouse() = 0;
 };

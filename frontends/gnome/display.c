@@ -16,6 +16,10 @@
 
 #include "display.h"
 
+#include <math.h>
+
+#include "crt_gl.h"
+
 /* ---- frame buffer pool ----------------------------------------------------
  * The session copies a frame straight into a pooled buffer and the texture
  * borrows that buffer: one copy per frame, no allocation in steady state
@@ -101,6 +105,18 @@ struct _Apple2Display {
     Apple2AspectMode aspect_mode;
     gboolean smooth;
 
+    /* The monitor: beam is the picture to draw when it is not NULL, in place
+     * of texture; shown is it drawn at shown_w x shown_h screen pixels. */
+    gboolean monitor;
+    gboolean gl_failed;
+    apple2crt *crt;
+    CrtGl *gl;
+    const uint32_t *beam;
+    int beam_w, beam_h;
+    gboolean beam_new;     /* not yet given to gl */
+    GdkTexture *shown;
+    int shown_w, shown_h;
+
     gboolean captured;
     gboolean have_last;    /* last_x/last_y hold the pointer's last place */
     double last_x, last_y;
@@ -155,6 +171,19 @@ static void publish_texture(Apple2Display *self, guint32 *px, int w, int h)
     g_object_unref(b);
 }
 
+/* The beam's picture of a frame, or none: not a IIgs, or not wanted. */
+static void make_beam(Apple2Display *self, const guint32 *px, int w, int h)
+{
+    self->beam = NULL;
+    if (!self->monitor || self->gl_failed || !apple2session_is_iigs(self->session))
+        return;
+    if (!self->crt)
+        self->crt = apple2crt_new();
+    if (self->crt)
+        self->beam = apple2crt_beam(self->crt, px, w, h, &self->beam_w, &self->beam_h);
+    self->beam_new = TRUE;
+}
+
 static gboolean tick_cb(GtkWidget *widget, GdkFrameClock *clock,
                         gpointer user_data)
 {
@@ -173,6 +202,7 @@ static gboolean tick_cb(GtkWidget *widget, GdkFrameClock *clock,
     px = pool_take(self->pool);
     if (apple2session_copy_frame(self->session, px, &self->serial, &w, &h)
         && w > 0 && h > 0) {
+        make_beam(self, px, w, h);
         publish_texture(self, px, w, h);
         self->fb_w = w;
         self->fb_h = h;
@@ -236,6 +266,59 @@ static void apple2_display_unmap(GtkWidget *widget)
     update_tick(self);
 }
 
+/* Draws the monitor's picture into dest, moved to whole screen pixels so that
+ * nothing resamples it. FALSE if it cannot. */
+static gboolean snapshot_monitor(Apple2Display *self, GtkSnapshot *snapshot,
+                                 const graphene_rect_t *dest)
+{
+    GtkNative *native = gtk_widget_get_native(GTK_WIDGET(self));
+    const double scale = gdk_surface_get_scale(gtk_native_get_surface(native));
+    graphene_point_t at;
+    double ox, oy, x, y;
+    int w, h;
+
+    if (!self->gl) {
+        self->gl = crt_gl_new(gtk_widget_get_display(GTK_WIDGET(self)));
+        if (!self->gl) {
+            self->gl_failed = TRUE;
+            self->beam = NULL;
+            return FALSE;
+        }
+        self->beam_new = TRUE;
+    }
+    if (!gtk_widget_compute_point(GTK_WIDGET(self), GTK_WIDGET(native),
+                                  &dest->origin, &at))
+        return FALSE;
+    gtk_native_get_surface_transform(native, &ox, &oy);
+    x = (at.x + ox) * scale;
+    y = (at.y + oy) * scale;
+    w = MAX(1, (int)(dest->size.width * scale + 0.5));
+    h = MAX(1, (int)(dest->size.height * scale + 0.5));
+
+    if (self->beam_new || !self->shown || w != self->shown_w || h != self->shown_h) {
+        apple2crt_params p;
+        GdkTexture *t;
+        apple2crt_get_params(self->crt, w, h, &p);
+        t = crt_gl_draw(self->gl, self->beam_new ? self->beam : NULL,
+                        self->beam_w, self->beam_h, &p, w, h);
+        if (t) {
+            g_set_object(&self->shown, t);
+            g_object_unref(t);
+            self->shown_w = w;
+            self->shown_h = h;
+            self->beam_new = FALSE;
+        } else if (!self->shown) {
+            return FALSE;
+        }
+    }
+    gtk_snapshot_append_scaled_texture(
+        snapshot, self->shown, GSK_SCALING_FILTER_NEAREST,
+        &GRAPHENE_RECT_INIT((float)(dest->origin.x + (round(x) - x) / scale),
+                            (float)(dest->origin.y + (round(y) - y) / scale),
+                            (float)(w / scale), (float)(h / scale)));
+    return TRUE;
+}
+
 static void apple2_display_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
 {
     Apple2Display *self = APPLE2_DISPLAY(widget);
@@ -267,6 +350,8 @@ static void apple2_display_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
     }
 
     dest = GRAPHENE_RECT_INIT((w - dw) / 2.0f, (h - dh) / 2.0f, dw, dh);
+    if (self->beam && snapshot_monitor(self, snapshot, &dest))
+        return;
     gtk_snapshot_append_scaled_texture(snapshot, self->texture,
                                        self->smooth ? GSK_SCALING_FILTER_LINEAR
                                                     : GSK_SCALING_FILTER_NEAREST,
@@ -363,6 +448,10 @@ static void apple2_display_dispose(GObject *object)
         self->tick_id = 0;
     }
     g_clear_object(&self->texture);
+    g_clear_object(&self->shown);
+    g_clear_pointer(&self->gl, crt_gl_free);
+    self->beam = NULL;
+    g_clear_pointer(&self->crt, apple2crt_free);
     if (self->pool) {
         pool_unref(self->pool);
         self->pool = NULL;
@@ -422,5 +511,16 @@ void apple2_display_set_aspect_mode(Apple2Display *self, Apple2AspectMode mode)
 void apple2_display_set_smooth(Apple2Display *self, gboolean smooth)
 {
     self->smooth = smooth;
+    gtk_widget_queue_draw(GTK_WIDGET(self));
+}
+
+void apple2_display_set_monitor(Apple2Display *self, gboolean on)
+{
+    on = on != FALSE;
+    if (self->monitor == on)
+        return;
+    self->monitor = on;
+    self->beam = NULL;
+    self->serial = 0;       /* the next tick copies the frame again */
     gtk_widget_queue_draw(GTK_WIDGET(self));
 }

@@ -297,9 +297,10 @@ extended SmartPort calls, as GS/OS does.
 | **Expansion memory** (`iigs_memory`) | None, 1, 2, 3, 4, 6, 8, 10, 12 or 14 MB (maximum), on top of the 256 KB (ROM 01) or 1 MB (ROM 03) built in |
 | **ROM version** (`iigs_rom`) | ROM 01, or ROM 03 once you have imported one |
 | **Start from** (`iigs_hd_first`) | FujiNet, or Hard disk image: which of the slot 7 disks is first |
+| **Monitor** (`iigs_monitor`) | AppleColor RGB, or Sharp pixels: see [The IIgs's monitor](#the-iigss-monitor) |
 | **Border** (`iigs_border`) | Shows the coloured border around the picture |
 
-Speed and Border apply at once. The others restart the machine.
+Speed, Monitor and Border apply at once. The others restart the machine.
 
 <!-- only: windows -->
 
@@ -314,6 +315,17 @@ disks, want 2.8 MHz (normal) or 1 MHz.
 ROM 01 is part of the app. For ROM 03, use **Import System ROMs…**
 with a 256 KB image; a 128 KB ROM 01 image replaces the built-in one. The files
 can have any name.
+
+## The IIgs's monitor
+
+GS/OS makes most of its 640-dot colours from columns one dot wide, such as white
+and blue for the Finder's desktop, and counts on the monitor to blend them.
+**AppleColor RGB** draws the picture as Apple's 12-inch monitor for the IIgs did:
+the columns blend, and the scan lines show. In a large picture, such as a 4K
+screen's, so do the tube's dots. **Sharp pixels** shows every dot as it is, columns
+and all.
+
+It needs a graphics processor. Without one the pixels are sharp.
 
 ## The IIgs's keyboard and mouse
 

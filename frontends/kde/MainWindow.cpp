@@ -158,6 +158,7 @@ void MainWindow::applyDisplaySettings()
                               DisplayView::AspectTv43));
     m_display->setSmooth(
         apple2session_get_int(m_session, "smooth_scaling", 0));
+    m_display->setMonitor(apple2session_get_int(m_session, "iigs_monitor", 1));
 }
 
 void MainWindow::useSoftwareDisplay()

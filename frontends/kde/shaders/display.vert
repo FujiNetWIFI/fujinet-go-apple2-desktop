@@ -8,6 +8,8 @@ layout(location = 0) out vec2 vUv;
 
 layout(std140, binding = 0) uniform Params {
     vec4 rect;   // x0, y0, x1, y1
+    vec4 spot;   // crt.frag's; OpenGL wants one block in both stages
+    vec4 triads;
 };
 
 void main()

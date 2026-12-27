@@ -39,7 +39,7 @@ target_include_directories(fujinet-go-apple2-kde PRIVATE
 # The display's shaders, baked for every backend and embedded as resources.
 qt_add_shaders(fujinet-go-apple2-kde "display_shaders"
   PREFIX "/"
-  FILES shaders/display.vert shaders/display.frag)
+  FILES shaders/display.vert shaders/display.frag shaders/crt.frag)
 target_compile_options(fujinet-go-apple2-kde PRIVATE -Wall -Wextra)
 target_compile_definitions(fujinet-go-apple2-kde PRIVATE
   APPLE2_ICON_FILE="${CMAKE_SOURCE_DIR}/data/icons/hicolor/256x256/apps/fujinet-go-apple2.png")
@@ -61,6 +61,16 @@ install(FILES data/${KDE_APP_ID}.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/${KDE_APP_ID}.metainfo.xml
         DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
+
+# The monitor's shader against its reference in C. SKIPs without a GPU.
+add_executable(crt_shader_test crt_shader_test.cpp)
+target_link_libraries(crt_shader_test PRIVATE apple2session Qt6::GuiPrivate)
+qt_add_shaders(crt_shader_test "crt_test_shaders" PREFIX "/"
+               FILES shaders/display.vert shaders/crt.frag)
+target_compile_options(crt_shader_test PRIVATE -Wall -Wextra)
+add_test(NAME crt_shader COMMAND crt_shader_test)
+set_tests_properties(crt_shader PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+                     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # The Debugger window, on the offscreen platform, against a running session
 # whose RAM holds a hand-assembled loop. Skips (QSKIP) without the Apple II
