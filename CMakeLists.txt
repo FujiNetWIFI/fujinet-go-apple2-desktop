@@ -11,7 +11,7 @@ endif()
 # and the release workflow all take it from PROJECT_VERSION, and cutting a
 # tag checks that the tag agrees with it (see "Cutting a release" in the
 # README).
-project(fujinet-go-apple2-desktop VERSION 0.13.1 LANGUAGES C CXX)
+project(fujinet-go-apple2-desktop VERSION 0.14.0 LANGUAGES C CXX)
 
 add_compile_definitions(APPLE2_VERSION_STRING="${PROJECT_VERSION}")
 
@@ -55,6 +55,7 @@ include(GNUInstallDirs)
 
 include(cmake/Dependencies.cmake)
 include(cmake/StageAppleWin.cmake)
+include(cmake/StageKegs.cmake)
 
 enable_testing()
 add_subdirectory(core)
@@ -102,7 +103,8 @@ if(NOT WITH_APPLE_ROMS)
              COMMAND "${Python3_EXECUTABLE}"
                      "${CMAKE_SOURCE_DIR}/core/tests/no_embedded_roms.py"
                      "$<TARGET_FILE:${_t}>"
-                     "${CMAKE_SOURCE_DIR}/core/applewin-generated/resource")
+                     "${CMAKE_SOURCE_DIR}/core/applewin-generated/resource"
+                     "${CMAKE_SOURCE_DIR}/core/iigs/roms")
   endforeach()
 endif()
 

@@ -11,6 +11,7 @@
 #include "apple2session.h"
 
 class DisplayView;
+class QMenu;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -21,6 +22,9 @@ private:
     void buildMenus();
     void applyDisplaySettings();
     void restartSession();
+    void watchMouse();
+    void fillDisksMenu();
+    void insertDisk(int drive);
     void useSoftwareDisplay();
     void importDiskImage();
     void importSystemRoms();
@@ -34,6 +38,7 @@ private:
 
     apple2session *m_session;
     DisplayView *m_display;
+    QMenu *m_disks = nullptr;       /* the IIgs's own drives */
     QTimer m_tickTimer;
     unsigned m_padGen = 0;
 };

@@ -5,3 +5,6 @@
 [submodule "third_party/fujinet-firmware"]
 	path = third_party/fujinet-firmware
 	url = https://github.com/FujiNetWIFI/fujinet-firmware
+[submodule "third_party/gsplus"]
+	path = third_party/gsplus
+	url = https://github.com/digarok/gsplus

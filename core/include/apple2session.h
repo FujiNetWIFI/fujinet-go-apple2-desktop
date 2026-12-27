@@ -21,11 +21,11 @@
 extern "C" {
 #endif
 
-/* Frame geometry is NOT fixed: a stock machine renders 560x384, and a VidHD
- * card in slot 3 switches the core to 640x400. Frontends allocate for the
+/* Frame geometry is NOT fixed: a stock machine renders 560x384, a VidHD card
+ * in slot 3 and the IIgs 640x400, the IIgs with its border 704x462. Frontends allocate for the
  * maximum and paint whatever apple2session_copy_frame reports. */
-#define APPLE2SESSION_FB_MAX_WIDTH  640
-#define APPLE2SESSION_FB_MAX_HEIGHT 400
+#define APPLE2SESSION_FB_MAX_WIDTH  704
+#define APPLE2SESSION_FB_MAX_HEIGHT 462
 
 /* SmartPort-over-SLIP loopback port (the emulator listens, FujiNet connects
  * in), fixed to match the Android app. The FujiNet web admin port is fixed
@@ -71,6 +71,55 @@ void        apple2session_set_str(apple2session *s, const char *key,
                                   const char *value);
 void        apple2session_settings_flush(apple2session *s);
 
+/* ---- the Apple IIgs -------------------------------------------------------
+ * The one machine that is not AppleWin's (it runs on KEGS). The slot and video
+ * options below do not apply to it; these do instead. FujiNet is in slot 7. */
+#define APPLE2_MACHINE_IIGS "Apple IIgs"
+
+enum { APPLE2_IIGS_SPEED_1MHZ = 0, APPLE2_IIGS_SPEED_NORMAL = 1,
+       APPLE2_IIGS_SPEED_UNLIMITED = 7 };
+/* 3.5" 1 and 2 (slot 5), 5.25" 1 and 2 (slot 6), hard disk 1 and 2 (slot 7) */
+#define APPLE2_IIGS_DRIVES 6
+
+typedef struct {
+    int rom;            /* 1 or 3: ROM 01 or ROM 03; 0 = every default below */
+    int memory_mb;      /* the expansion card, 0-14; default 8 */
+    int speed;          /* index into apple2session_iigs_speed_name; default 1 */
+    int border;         /* show the border */
+    int hd_first;       /* boot the hard disk images ahead of FujiNet */
+    const char *disk[APPLE2_IIGS_DRIVES];   /* image paths, "" = empty */
+} apple2session_iigs_opts;
+
+/* "Apple IIgs", as the "machine" option. */
+int  apple2session_machine_is_iigs(const char *machine);
+/* The running machine is a IIgs. */
+int  apple2session_is_iigs(const apple2session *s);
+/* For menus, idx from 0 until NULL (the sizes: until -1; in MB, ascending, the
+ * last is the maximum). */
+const char *apple2session_iigs_speed_name(int idx);
+const char *apple2session_iigs_drive_name(int idx);
+int  apple2session_iigs_drive_is_hd(int idx);
+int  apple2session_iigs_memory_size(int idx);
+const char *apple2session_iigs_memory_name(int idx);
+/* idx 0 is ROM 01, 1 is ROM 03 ("iigs_rom" is 1 or 3); the name says when the
+ * ROM is not there. */
+const char *apple2session_iigs_rom_name(apple2session *s, int idx);
+/* A ROM of this version (1 or 3) is built in or imported. */
+int  apple2session_iigs_has_rom(apple2session *s, int version);
+/* These save the setting ("iigs_speed", "iigs_border", "iigs_disk_*") and apply
+ * at once. A hard disk image is seen at the next power cycle. set_disk returns
+ * -1 with apple2session_last_error() set when the file cannot be read. */
+void apple2session_iigs_set_speed(apple2session *s, int speed);
+int  apple2session_iigs_speed(apple2session *s);
+void apple2session_iigs_set_border(apple2session *s, int on);
+int  apple2session_iigs_set_disk(apple2session *s, int drive, const char *path);
+const char *apple2session_iigs_disk(apple2session *s, int drive);
+/* The CPU speed measured over the last second; 0 when no IIgs runs. */
+double apple2session_iigs_mhz(const apple2session *s);
+/* Mouse motion and the button, for a frontend that has captured the pointer.
+ * Ignored unless a IIgs runs. */
+void apple2session_mouse(apple2session *s, int dx, int dy, int button);
+
 /* ---- lifecycle -----------------------------------------------------------
  * machine and the slot cards are libretro core options, read by the core when
  * it loads: changing any of them requires a stop+start. The strings are the
@@ -92,6 +141,7 @@ typedef struct {
     /* Half-scanline video style. The core's own hidden default is ON; this
      * just makes it a settable option instead of a permanent default. */
     int scanlines;
+    apple2session_iigs_opts iigs;   /* used when machine is the IIgs */
     int enable_fujinet;     /* start the in-process FujiNet runtime */
     int external_fujinet;   /* 1: don't start it; listen for another FujiNet
                              * instance on slip_listen instead */
@@ -110,7 +160,7 @@ void apple2session_default_opts(apple2session *s,
 
 /* The option labels the core accepts, for building menus. Returns NULL past
  * the end, so callers can walk idx = 0.. until NULL. */
-const char *apple2session_machine_name(int idx);
+const char *apple2session_machine_name(int idx);   /* the IIgs is the last */
 const char *apple2session_slot3_name(int idx);
 const char *apple2session_slot4_name(int idx);
 const char *apple2session_slot5_name(int idx);
@@ -506,7 +556,12 @@ int  apple2session_joystick_from_point(float xpos, float ypos, float *xval, floa
  * Open Apple and Option (Closed Apple) caps are HELD with the mouse and drive
  * buttons 0 and 1 of whichever controller is plugged in. The Reset cap posts
  * the console's Reset. Keys are units: the main block is 15 caps wide plus the
- * gaps. */
+ * gaps.
+ * While the machine is a IIgs the keyboard is its own instead: 14.5 caps, a
+ * blank column and the keypad, the reset key above the digits, one L-shaped
+ * return key. All its modifiers latch, the Apple (Command) and option keys too,
+ * and are down on the wire until the next key is let go of (or a second press),
+ * so Apple-Control-esc can be clicked. The legends are lower case, as printed. */
 typedef enum {
     APPLE2_KEYCAP_CHAR = 0,   /* a printing key: ch, and shifted_ch with Shift */
     APPLE2_KEYCAP_SPACE,      /* the space bar */
@@ -514,9 +569,10 @@ typedef enum {
     APPLE2_KEYCAP_MODIFIER,   /* Shift, Control: latch until the next key (keysym = APPLE2_MOD_*) */
     APPLE2_KEYCAP_LOCK,       /* Caps Lock: toggles */
     APPLE2_KEYCAP_APPLE,      /* Open Apple (keysym 0) / Option, Closed Apple (keysym 1): held */
-    APPLE2_KEYCAP_RESET       /* the Reset cap: posts the console's Reset */
+    APPLE2_KEYCAP_RESET,      /* the Reset cap: posts the console's Reset */
+    APPLE2_KEYCAP_BLANK       /* a filler tile between the keys: nothing to press */
 } apple2_keycap_kind;
-enum { APPLE2_MOD_SHIFT = 1, APPLE2_MOD_CONTROL = 2 };
+enum { APPLE2_MOD_SHIFT = 1, APPLE2_MOD_CONTROL = 2, APPLE2_MOD_COMMAND = 4, APPLE2_MOD_OPTION = 8 };
 
 typedef struct {
     const char *legend;       /* printed base legend, UTF-8 ("Q", "1", "Delete", "\xE2\x86\x90") */
@@ -526,9 +582,15 @@ typedef struct {
     uint32_t ch;              /* CHAR: the unshifted character (lower case for a letter) */
     uint32_t shifted_ch;      /* CHAR: the character with Shift */
     uint32_t keysym;          /* SPECIAL: the X11 keysym; MODIFIER: APPLE2_MOD_*; APPLE: the button */
+    float notch_w, notch_h;   /* cut out of the top left corner (the IIgs's return key), or 0 */
 } apple2_keycap;
 
-const apple2_keycap *apple2session_keyboard_layout(int *count, float *width, float *height);
+/* The keyboard of the machine running, or the //e's (also for NULL). It changes
+ * with the machine: a window that is up asks again and compares the pointer. */
+const apple2_keycap *apple2session_keyboard_layout(const apple2session *s, int *count,
+                                                   float *width, float *height);
+/* The cap at a point in layout units, or -1. */
+int  apple2session_keyboard_hit(const apple2session *s, float xpos, float ypos);
 /* A press (down 1) or release (down 0) of cap `index`. A key cap sends its
  * event on both; a latch toggles on the press; the Apple caps hold a button
  * (the mouse-source hold, so apple2session_pointer_release lets go too). */

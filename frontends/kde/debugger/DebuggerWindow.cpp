@@ -1,5 +1,5 @@
 /*
- * Debugger window (Qt6 Widgets) over the 6502 debugger engine, via
+ * Debugger window (Qt6 Widgets) over the debugger engine, via
  * core/include/apple2debug.h. Mirrors the GNOME one tab for tab, and
  * follows the astrocade, SMS, MSX, Atari 7800 and ADAM KDE debuggers.
  *
@@ -97,20 +97,6 @@ const struct { const char *name, *label, *help; } kTabs[TAB_COUNT] = {
     { "watches", "Watches", "watches" },           { "slots", "Slots & I/O", "slots" },
     { "trace", "Trace", "trace" },                 { "history", "History", "history" },
     { "video", "Video", "video" },                 { "fujinet", "FujiNet", "fujinet" },
-};
-
-/* The register entries, in the order shown, and the apple2debug_reg each
- * sets. SP is a full address ($0100-$01FF), as the engine keeps it. */
-const struct { const char *name; int id, digits; } kRegs[6] = {
-    { "PC", APPLE2_REG_PC, 4 }, { "SP", APPLE2_REG_SP, 4 }, { "A", APPLE2_REG_A, 2 },
-    { "X", APPLE2_REG_X, 2 },   { "Y", APPLE2_REG_Y, 2 },   { "P", APPLE2_REG_P, 2 },
-};
-
-/* The flags the engine can set, in the order of P's bits 7..0 (bit 5 is
- * unused and always 1). */
-const struct { const char *name; int id; } kFlags[7] = {
-    { "N", APPLE2_FLAG_N }, { "V", APPLE2_FLAG_V }, { "B", APPLE2_FLAG_B }, { "D", APPLE2_FLAG_D },
-    { "I", APPLE2_FLAG_I }, { "Z", APPLE2_FLAG_Z }, { "C", APPLE2_FLAG_C },
 };
 
 const QString kGray = QStringLiteral("color: gray;");
@@ -303,7 +289,7 @@ QPointer<DebuggerWindow> s_win;
  * that hits a breakpoint at once -- still reaches the console. */
 std::atomic<unsigned> g_stops{ 0 };
 
-void countStop(void *, int, uint16_t)
+void countStop(void *, int, uint32_t)
 {
     g_stops.fetch_add(1, std::memory_order_relaxed);
 }
@@ -400,7 +386,7 @@ DebuggerWindow::DebuggerWindow(apple2session *session, QWidget *parent)
     {
         const QByteArray wt = qgetenv("APPLE2_WATCH"), wb = qgetenv("APPLE2_WATCH_BREAK"),
                          mg = qgetenv("APPLE2_MEM_GOTO");
-        uint16_t lo, hi;
+        uint32_t lo, hi;
         if (!wt.isEmpty()) apple2watch_add(wt.constData());
         if (!wb.isEmpty() && apple2sym_parse_range(m_dbg, wb.constData(), &lo, &hi)) {
             char err[160] = "";
@@ -546,14 +532,13 @@ QWidget *DebuggerWindow::buildRegs()
 
     auto *regs = new QHBoxLayout;
     regs->setSpacing(8);
-    for (int i = 0; i < 6; ++i) {
-        auto *l = new QLabel(QString::fromUtf8(kRegs[i].name));
+    for (int i = 0; i < APPLE2DEBUG_REGS_MAX; ++i) {
+        auto *l = m_regLabel[i] = new QLabel;
         l->setStyleSheet(kGray);
         regs->addWidget(l);
         m_reg[i] = new QLineEdit;
         setMono(m_reg[i]);
         m_reg[i]->setMaxLength(12);
-        setDigits(m_reg[i], kRegs[i].digits);
         m_reg[i]->setToolTip(QStringLiteral("Enter sets it (hex, or an expression; only while stopped)"));
         connect(m_reg[i], &QLineEdit::returnPressed, this, [this, i] { setReg(i); });
         regs->addWidget(m_reg[i]);
@@ -573,8 +558,13 @@ QWidget *DebuggerWindow::buildRegs()
         } else {
             const int at = idx++;
             m_flag[at] = c;
-            connect(c, &QCheckBox::clicked, this, [this, at](bool on) { setFlag(kFlags[at].id, on); });
+            connect(c, &QCheckBox::clicked, this, [this, at](bool on) { setFlag(m_flagId[at], on); });
         }
+        flags->addWidget(c);
+    }
+    for (; idx < APPLE2DEBUG_FLAGS_MAX; ++idx) {        /* the IIgs has nine */
+        auto *c = m_flag[idx] = new QCheckBox;
+        connect(c, &QCheckBox::clicked, this, [this, at = idx](bool on) { setFlag(m_flagId[at], on); });
         flags->addWidget(c);
     }
     flags->addSpacing(16);
@@ -621,7 +611,7 @@ QWidget *DebuggerWindow::buildMemory()
         b->setArrowType(dir < 0 ? Qt::UpArrow : Qt::DownArrow);
         b->setToolTip(dir < 0 ? QStringLiteral("Back 4K") : QStringLiteral("On 4K"));
         connect(b, &QToolButton::clicked, this, [this, dir] {
-            m_memTop = qBound(0, m_memTop + dir * MEM_ROWS * 16, 0x10000 - MEM_ROWS * 16);
+            m_memTop = qBound(0, m_memTop + dir * MEM_ROWS * 16, memLast());
             refreshMem();
         });
         nav->addWidget(b);
@@ -698,7 +688,7 @@ QWidget *DebuggerWindow::buildVideo()
     m_video = new VideoTab(m_session);
     connect(m_video, &VideoTab::showInMemory, this, [this](int bank, int lo, int hi) {
         revealMemory();
-        showInMemory((uint16_t)lo, (uint16_t)hi, bank);
+        showInMemory((uint32_t)lo, (uint32_t)hi, bank);
     });
     return m_video;
 }
@@ -945,8 +935,8 @@ void DebuggerWindow::refreshStatus()
         text = why.isEmpty() || why == QLatin1String("stopped") ? QStringLiteral("Stopped")
                                                                 : QStringLiteral("Stopped: ") + why;
         /* where, by name when it has one */
-        uint16_t off = 0;
-        const char *sym = addr >= 0 ? apple2debug_symbol_at(m_dbg, (uint16_t)addr, &off) : nullptr;
+        uint32_t off = 0;
+        const char *sym = addr >= 0 ? apple2debug_symbol_at(m_dbg, (uint32_t)addr, &off) : nullptr;
         if (sym) text += QStringLiteral("  (%1%2)").arg(QString::fromUtf8(sym),
                                                         off ? QStringLiteral("+%1").arg(off) : QString());
     }
@@ -971,21 +961,41 @@ void DebuggerWindow::refreshCpu()
 {
     apple2debug_cpu c;
     apple2debug_cpu_get(m_dbg, &c);
-    const int vals[6] = { c.pc, c.sp, c.a, c.x, c.y, c.p };
-    for (int i = 0; i < 6; ++i)
-        setEntry(m_reg[i], hx((unsigned)vals[i] & (kRegs[i].digits == 4 ? 0xFFFF : 0xFF), kRegs[i].digits));
-    const int flags[7] = { c.nf, c.vf, c.bf, c.df, c.if_, c.zf, c.cf };
-    for (int i = 0; i < 7; ++i) m_flag[i]->setChecked(flags[i] != 0);
+    apple2debug_regval r[APPLE2DEBUG_REGS_MAX], f[APPLE2DEBUG_FLAGS_MAX];
+    const int nr = apple2debug_registers(m_dbg, r), nf = apple2debug_flags(m_dbg, f);
+    if (m_regDigits != digits()) {          /* another CPU: other registers */
+        m_regDigits = digits();
+        for (int i = 0; i < APPLE2DEBUG_REGS_MAX; ++i) {
+            m_regLabel[i]->setVisible(i < nr);
+            m_reg[i]->setVisible(i < nr);
+            if (i >= nr) continue;
+            m_regId[i] = r[i].reg;
+            m_regLabel[i]->setText(QString::fromUtf8(r[i].name));
+            setDigits(m_reg[i], r[i].digits);
+        }
+        for (int i = 0; i < APPLE2DEBUG_FLAGS_MAX; ++i) {
+            m_flag[i]->setVisible(i < nf);
+            if (i >= nf) continue;
+            m_flagId[i] = f[i].reg;
+            m_flag[i]->setText(QString::fromUtf8(f[i].name));
+        }
+        m_flagRo->setVisible(!c.is_65816);
+    }
+    for (int i = 0; i < nr; ++i) setEntry(m_reg[i], hx((unsigned)r[i].value, r[i].digits));
+    for (int i = 0; i < nf; ++i) m_flag[i]->setChecked(f[i].value != 0);
     m_flagRo->setChecked((c.p & 0x20) != 0);
     m_beam->setText(QStringLiteral("line %1   frame %2   %3 cycles   %4%5")
                         .arg(c.line, 3).arg(c.frame).arg(c.cycles)
-                        .arg(c.is_65c02 ? QStringLiteral("65C02") : QStringLiteral("6502"),
+                        .arg(c.is_65816 ? QStringLiteral("65816")
+                             : c.is_65c02 ? QStringLiteral("65C02") : QStringLiteral("6502"),
                              c.jammed ? QStringLiteral("   JAMMED") : QString()));
 }
 
 void DebuggerWindow::refreshMem()
 {
     static uint8_t mem[MEM_ROWS * 16];
+    const int dg = digits();
+    if (m_memTop > memLast()) m_memTop = memLast();     /* the machine shrank */
     memset(mem, 0, sizeof mem);
     const int bank = memBank();
     /* a bank that is not there (no aux RAM on a ][+) is greyed out in the chooser */
@@ -993,22 +1003,22 @@ void DebuggerWindow::refreshMem()
     for (int b = 0; model && b < APPLE2_BANK_COUNT; ++b)
         if (QStandardItem *it = model->item(b)) it->setEnabled(apple2debug_bank_valid(m_dbg, b) != 0);
     if (bank == APPLE2_BANK_CURRENT) {
-        apple2debug_read(m_dbg, (uint16_t)m_memTop, mem, (int)sizeof mem);
+        apple2debug_read(m_dbg, (uint32_t)m_memTop, mem, (int)sizeof mem);
         m_memTitle->setText(QStringLiteral("Memory (as the CPU sees it through the bank map)"));
     } else {
-        apple2debug_read_bank(m_dbg, bank, (uint16_t)m_memTop, mem, (int)sizeof mem);
-        uint16_t blo = 0, bhi = 0xFFFF;
+        apple2debug_read_bank(m_dbg, bank, (uint32_t)m_memTop, mem, (int)sizeof mem);
+        uint32_t blo = 0, bhi = apple2debug_addr_mask(m_dbg);
         apple2debug_bank_range(m_dbg, bank, &blo, &bhi);
         m_memTitle->setText(QStringLiteral("Memory: %1 ($%2-$%3)")
-                                .arg(QString::fromUtf8(apple2debug_bank_name(bank)), hx(blo, 4), hx(bhi, 4)));
+                                .arg(QString::fromUtf8(apple2debug_bank_name(bank)), hx(blo, dg), hx(bhi, dg)));
     }
     QString t;
     t.reserve(MEM_ROWS * 80);
-    t += QStringLiteral("       ");
+    t += QString(dg + 3, QLatin1Char(' '));
     for (int col = 0; col < 16; ++col) t += hx((unsigned)col, 1) + QStringLiteral("  ");
     for (int row = 0; row < MEM_ROWS; ++row) {
         const uint8_t *r = mem + row * 16;
-        t += QStringLiteral("\n$%1: ").arg(hx((unsigned)(m_memTop + row * 16), 4));
+        t += QStringLiteral("\n$%1: ").arg(hx((unsigned)(m_memTop + row * 16), dg));
         for (int col = 0; col < 16; ++col) t += hx(r[col], 2) + QLatin1Char(' ');
         t += QLatin1Char(' ');
         /* Apple II text carries the high bit; mask it before deciding whether
@@ -1027,11 +1037,18 @@ void DebuggerWindow::refreshMem()
         const int lo = qMax((int)m_hlLo, m_memTop), hi = qMin((int)m_hlHi, m_memTop + MEM_ROWS * 16 - 1);
         for (int row = (lo - m_memTop) / 16; lo <= hi && row <= (hi - m_memTop) / 16; ++row) {
             const int first = qMax(lo - m_memTop - row * 16, 0), last = qMin(hi - m_memTop - row * 16, 15);
-            sel << spanSelection(m_mem, 1 + row, 7 + first * 3, (last - first) * 3 + 2, accentFormat());
-            sel << spanSelection(m_mem, 1 + row, 7 + 48 + 1 + first, last - first + 1, accentFormat());
+            sel << spanSelection(m_mem, 1 + row, dg + 3 + first * 3, (last - first) * 3 + 2, accentFormat());
+            sel << spanSelection(m_mem, 1 + row, dg + 3 + 48 + 1 + first, last - first + 1, accentFormat());
         }
     }
     m_mem->setExtraSelections(sel);
+}
+
+/* Hex digits of an address, and the highest top of a full page of the dump. */
+int DebuggerWindow::digits() const { return apple2debug_addr_digits(m_dbg); }
+int DebuggerWindow::memLast() const
+{
+    return (int)apple2debug_addr_mask(m_dbg) + 1 - MEM_ROWS * 16;
 }
 
 /* The disassembly lines that fit the view. */
@@ -1051,7 +1068,7 @@ void DebuggerWindow::refreshDisasm()
         apple2debug_cpu c;
         apple2debug_cpu_get(m_dbg, &c);
         /* the PC a third of the way down */
-        m_disasmTop = (uint16_t)apple2debug_row_address(m_dbg, (uint16_t)c.pc, -(rows / 3));
+        m_disasmTop = (uint32_t)apple2debug_row_address(m_dbg, (uint32_t)c.pc, -(rows / 3));
     }
     int pcLine = -1;
     const int n = apple2debug_disassemble(m_dbg, m_disasmTop, lines, rows, &pcLine);
@@ -1071,7 +1088,8 @@ void DebuggerWindow::refreshDisasm()
          * PC's arrow */
         QString ln = lines[i].has_breakpoint ? (lines[i].breakpoint_enabled ? QStringLiteral("●") : QStringLiteral("○"))
                                              : QStringLiteral(" ");
-        snprintf(buf, sizeof buf, "%c%04X  %-8.8s ", lines[i].is_pc ? '>' : ' ', lines[i].address, lines[i].bytes);
+        snprintf(buf, sizeof buf, "%c%0*X  %-*s ", lines[i].is_pc ? '>' : ' ', digits(), lines[i].address,
+                 digits() > 4 ? 11 : 8, lines[i].bytes);
         ln += QString::fromUtf8(buf);
         const int labelFrom = (int)ln.size();
         char label[48];
@@ -1105,7 +1123,7 @@ void DebuggerWindow::refreshDisasm()
         cur.select(QTextCursor::LineUnderCursor);
         QTextCharFormat cf;
         cf.setForeground(Qt::white);
-        if (lines[pcLine].address == m_selected) {
+        if ((int)lines[pcLine].address == m_selected) {
             cf.setFontUnderline(true);
             cf.setFontWeight(QFont::Bold);
         }
@@ -1130,7 +1148,7 @@ void DebuggerWindow::refreshDisasm()
             sel << spanSelection(m_disasm, i, 0, 1, f);
         }
         /* the selected line underlined (the PC's is done above) */
-        if (lines[i].address == m_selected && i != pcLine) {
+        if ((int)lines[i].address == m_selected && i != pcLine) {
             QTextCharFormat f;
             f.setFontUnderline(true);
             f.setFontWeight(QFont::Bold);
@@ -1215,7 +1233,7 @@ void DebuggerWindow::refreshBps()
 void DebuggerWindow::refreshSlots()
 {
     static char text[8192];
-    static apple2debug_region reg[64];
+    static apple2debug_region reg[128];
     static apple2debug_slot cards[16];
 
     const int ns = apple2debug_slots(m_dbg, cards, 16);
@@ -1235,7 +1253,7 @@ void DebuggerWindow::refreshSlots()
         }
     }
 
-    const int nr = apple2debug_memory_map(m_dbg, reg, 64);
+    const int nr = apple2debug_memory_map(m_dbg, reg, 128);
     QString mapSig;
     for (int i = 0; i < nr; ++i)
         mapSig += QStringLiteral("%1|%2|%3|%4|%5\n").arg(reg[i].lo).arg(reg[i].hi).arg(reg[i].readable)
@@ -1272,7 +1290,7 @@ void DebuggerWindow::addWatch()
 /* Break on change: stop after a write over the watch that alters a byte. */
 void DebuggerWindow::watchBreak(int index)
 {
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     if (!apple2watch_range(m_dbg, index, &lo, &hi)) {
         message(QStringLiteral("That watch does not resolve yet"));
         return;
@@ -1307,7 +1325,7 @@ void DebuggerWindow::refreshWatches(bool force)
             auto *mem = new QPushButton(QStringLiteral("Memory"));
             mem->setToolTip(QStringLiteral("Show it in the Memory tab"));
             connect(mem, &QPushButton::clicked, this, [this, i] {
-                uint16_t lo, hi;
+                uint32_t lo, hi;
                 int bank = APPLE2_BANK_CURRENT;
                 if (!apple2watch_range_bank(m_dbg, i, &bank, &lo, &hi)) {
                     message(QStringLiteral("That watch does not resolve yet"));
@@ -1360,7 +1378,7 @@ void DebuggerWindow::refreshHist(int idx, bool force)
     if (stopped && count == m_hSeen[idx]) return;
     m_hSeen[idx] = count;
 
-    uint16_t lo = 0, hi = 0xFFFF;
+    uint32_t lo = 0, hi = apple2debug_addr_mask(m_dbg);
     int filter = APPLE2DEBUG_TRACE_ALL;
     switch (m_hFilter[idx]->currentIndex()) {
     case 1: filter = APPLE2DEBUG_TRACE_BRANCHES; break;
@@ -1637,12 +1655,12 @@ void DebuggerWindow::runToCursor()
         message(QStringLiteral("Select a line in the Disassembly to run to"));
         return;
     }
-    stepAnd([this] { apple2debug_run_to(m_dbg, (uint16_t)m_selected); });
+    stepAnd([this] { apple2debug_run_to(m_dbg, (uint32_t)m_selected); });
 }
 
 void DebuggerWindow::toggleBreakpoint(int addr)
 {
-    apple2debug_breakpoint_toggle(m_dbg, (uint16_t)addr);
+    apple2debug_breakpoint_toggle(m_dbg, (uint32_t)addr);
     resync();
 }
 
@@ -1688,13 +1706,14 @@ bool DebuggerWindow::numberOf(const QString &text, long *out, QString *why)
     return false;
 }
 
-/* The same, as an address: 0 to $FFFF. */
+/* The same, as an address. */
 bool DebuggerWindow::addressOf(const QString &text, long *out, QString *why)
 {
     long v;
     if (!numberOf(text, &v, why)) return false;
-    if (v < 0 || v > 0xFFFF) {
-        const QString reason = QStringLiteral("Out of range ($0000-$FFFF)");
+    if (v < 0 || v > (long)apple2debug_addr_mask(m_dbg)) {
+        const QString reason = QStringLiteral("Out of range ($%1-$%2)")
+                                   .arg(hx(0, digits()), hx(apple2debug_addr_mask(m_dbg), digits()));
         if (why) *why = reason;
         else message(reason);
         return false;
@@ -1714,9 +1733,9 @@ void DebuggerWindow::setReg(int i)
     if (!apple2debug_is_stopped(m_dbg)) message(QStringLiteral("Stop the machine first"));
     else if (!ok) message(why);
     else {
-        /* SP lives in page one; the entry may give just the low byte */
-        if (kRegs[i].id == APPLE2_REG_SP) v = 0x100 | (v & 0xFF);
-        apple2debug_cpu_set(m_dbg, kRegs[i].id, (int)v);
+        /* a 6502's SP lives in page one; the entry may give just the low byte */
+        if (m_regId[i] == APPLE2_REG_SP && digits() == 4) v = 0x100 | (v & 0xFF);
+        apple2debug_cpu_set(m_dbg, m_regId[i], (int)v);
     }
     e->clearFocus();
     resync();
@@ -1751,15 +1770,15 @@ void DebuggerWindow::revealMemory()
 }
 
 /* Shows a range in the dump, from just above it, marked and scrolled to. */
-void DebuggerWindow::showInMemory(uint16_t lo, uint16_t hi, int bank)
+void DebuggerWindow::showInMemory(uint32_t lo, uint32_t hi, int bank)
 {
     if (bank >= 0) setMemBank(bank);
     m_hl = true;
     m_hlLo = lo;
     m_hlHi = hi;
-    m_memTop = qBound(0, (int)((lo > 0x100 ? lo - 0x100 : 0) & ~0xF), 0x10000 - MEM_ROWS * 16);
+    m_memTop = qBound(0, (int)((lo > 0x100 ? lo - 0x100 : 0) & ~0xF), memLast());
     refreshMem();
-    const int line = 1 + (lo - m_memTop) / 16;
+    const int line = 1 + ((int)lo - m_memTop) / 16;
     const int shown = m_mem->viewport()->height() / qMax(1, m_mem->fontMetrics().lineSpacing());
     m_mem->verticalScrollBar()->setValue(qMax(0, line - shown * 3 / 10));
 }
@@ -1771,11 +1790,11 @@ void DebuggerWindow::memGoto()
     static const QRegularExpression hexOnly(QStringLiteral("^[0-9A-Fa-f]+$"));
     const QString text = m_memGoto->text().trimmed();
     if (text.isEmpty()) return;
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     long a;
     int bank = APPLE2_BANK_CURRENT;
     if (hexOnly.match(text).hasMatch() && addressOf(text, &a)) {
-        lo = hi = (uint16_t)a;
+        lo = hi = (uint32_t)a;
     } else if (!apple2sym_parse_range_bank(m_dbg, text.toUtf8().constData(), &bank, &lo, &hi)) {
         m_hl = false;
         refreshMem();
@@ -1797,34 +1816,12 @@ void DebuggerWindow::memSearch(bool backward)
         m_srchNote->setText(QStringLiteral("Type hex bytes (A9 00) or some text."));
         return;
     }
-    uint16_t from = (uint16_t)m_memTop, found = 0;
-    if (m_hl) from = backward ? m_hlLo : (uint16_t)(m_hlLo + 1);
+    /* forward starts just past `from` */
+    uint32_t from = m_hl ? m_hlLo : (uint32_t)m_memTop, found = 0;
+    if (!m_hl && !backward) from = (from - 1) & apple2debug_addr_mask(m_dbg);
     int r;
     const int bank = memBank();
-    if (bank == APPLE2_BANK_CURRENT) {
-        r = apple2debug_search_next(m_dbg, pat, n, mask, flags, from, backward ? 1 : 0, &found);
-    } else {
-        /* the bank has no "next": list every hit, then take the one after (before) `from`, wrapping once */
-        static uint16_t hits[0x10000];
-        uint16_t blo = 0, bhi = 0xFFFF;
-        apple2debug_bank_range(m_dbg, bank, &blo, &bhi);
-        const int cnt = apple2debug_search_bank(m_dbg, bank, pat, n, mask, flags, blo, bhi, hits, 0x10000);
-        if (cnt < 0) {
-            r = -1;
-        } else if (cnt == 0) {
-            r = 0;
-        } else {
-            r = 1;
-            found = backward ? hits[cnt - 1] : hits[0];             /* the wrap */
-            if (backward) {
-                for (int i = cnt - 1; i >= 0; --i)
-                    if (hits[i] < from) { found = hits[i]; break; }
-            } else {
-                for (int i = 0; i < cnt; ++i)
-                    if (hits[i] >= from) { found = hits[i]; break; }
-            }
-        }
-    }
+    r = apple2debug_search_next_bank(m_dbg, bank, pat, n, mask, flags, from, backward ? 1 : 0, &found);
     if (r < 0) {
         m_srchNote->setText(QStringLiteral("Stop the machine first"));
         message(QStringLiteral("Stop the machine first"));
@@ -1832,8 +1829,8 @@ void DebuggerWindow::memSearch(bool backward)
         m_srchNote->setText(QStringLiteral("Not found"));
         message(QStringLiteral("Not found"));
     } else {
-        m_srchNote->setText(QStringLiteral("Found at $%1").arg(hx(found, 4)));
-        showInMemory(found, (uint16_t)(found + n - 1), -1);
+        m_srchNote->setText(QStringLiteral("Found at $%1").arg(hx(found, digits())));
+        showInMemory(found, (uint32_t)(found + n - 1), -1);
     }
 }
 
@@ -1846,8 +1843,8 @@ void DebuggerWindow::memWrite()
         message(QStringLiteral("The value is a byte ($00-$FF)"));
         return;
     }
-    if (memBank() == APPLE2_BANK_CURRENT) apple2debug_write(m_dbg, (uint16_t)a, (uint8_t)v);
-    else apple2debug_write_bank(m_dbg, memBank(), (uint16_t)a, (uint8_t)v);
+    if (memBank() == APPLE2_BANK_CURRENT) apple2debug_write(m_dbg, (uint32_t)a, (uint8_t)v);
+    else apple2debug_write_bank(m_dbg, memBank(), (uint32_t)a, (uint8_t)v);
     resync();
 }
 
@@ -1857,7 +1854,7 @@ void DebuggerWindow::jumpTo()
     if (!addressOf(m_jump->text(), &a)) return;
     m_followPc->setChecked(false);
     m_selected = (int)a;
-    m_disasmTop = (uint16_t)apple2debug_row_address(m_dbg, (uint16_t)a, -(visibleRows() / 3));
+    m_disasmTop = (uint32_t)apple2debug_row_address(m_dbg, (uint32_t)a, -(visibleRows() / 3));
     refreshDisasm();
 }
 
@@ -1883,7 +1880,7 @@ void DebuggerWindow::addBreakpoint()
     }
     char err[256] = "";
     const QByteArray cond = m_bpCond->text().trimmed().toUtf8();
-    if (apple2debug_breakpoint_add(m_dbg, types[sel], (uint16_t)a, (uint16_t)b, cond.constData(), err, sizeof err) < 0) {
+    if (apple2debug_breakpoint_add(m_dbg, types[sel], (uint32_t)a, (uint32_t)b, cond.constData(), err, sizeof err) < 0) {
         m_bpMsg->setText(err[0] ? stripControl(err) : QStringLiteral("The breakpoint could not be added"));
         return;
     }
@@ -2031,7 +2028,7 @@ bool DebuggerWindow::eventFilter(QObject *obj, QEvent *e)
             if (rows != 0) {
                 m_wheel += rows * 40;
                 m_followPc->setChecked(false);
-                m_disasmTop = (uint16_t)apple2debug_row_address(m_dbg, m_disasmTop, rows);
+                m_disasmTop = (uint32_t)apple2debug_row_address(m_dbg, m_disasmTop, rows);
                 refreshDisasm();
             }
             return true;

@@ -71,6 +71,15 @@ struct apple2session {
     char opt_video_mode[APPLE2_OPT_MAX];
     char opt_video_style[APPLE2_OPT_MAX];
 
+    /* ---- which machine, and the IIgs's own options ---- */
+    const struct machine_ops *mach;     /* set at start; never NULL */
+    struct {
+        int rom, memory_mb, speed, border, hd_first;
+        char disk[APPLE2_IIGS_DRIVES][APPLE2_PATH_MAX];
+    } iigs;
+    pthread_mutex_t iigs_disk_mtx;
+    volatile unsigned iigs_disk_pending; /* drives to reload, by bit */
+
     /* Reset requested from a UI thread, applied on the emulator thread
      * between frames: 0 none, 1 warm, 2 cold. AppleWin's reset entry points
      * touch core state that retro_run owns. */
@@ -88,7 +97,7 @@ struct apple2session {
      * say how much of it is live, and change at runtime when a VidHD card is
      * configured. */
     pthread_mutex_t frame_mtx;
-    uint32_t *frame; /* APPLE2_FB_MAX_PIXELS XRGB8888, heap: ~1MB */
+    uint32_t *frame; /* APPLE2_FB_MAX_PIXELS XRGB8888, heap: ~1.3MB */
     int frame_w;
     int frame_h;
     uint64_t frame_serial;

@@ -123,8 +123,8 @@ static int read_mem(parser *ps, int bank, long a, int word)
     const expr_ctx *c = ps->ctx;
     int v;
     if (!c || !c->read8) return 0;
-#define RD(x) ((bank > 0 && c->read8b) ? c->read8b(c->user, bank, (uint16_t)(x)) \
-                                       : c->read8(c->user, (uint16_t)(x)))
+#define RD(x) ((bank > 0 && c->read8b) ? c->read8b(c->user, bank, (uint32_t)(x)) \
+                                       : c->read8(c->user, (uint32_t)(x)))
     v = RD(a);
     if (word) v |= RD(a + 1) << 8;
 #undef RD

@@ -34,7 +34,8 @@ typedef struct {
     GtkNotebook *sections;
     GtkLabel *pixel_text, *pixel_note;
     /* switches */
-    GtkLabel *sw_cell[APPLE2VID_SW_COUNT][5];
+    GtkLabel *sw_cell[APPLE2VID_SW_MAX][5];
+    GtkWidget *sw_break[APPLE2VID_SW_MAX];
     /* colours */
     GtkDrawingArea *pal_box[MAX_PAL];
     GtkLabel *pal_lbl[MAX_PAL];
@@ -139,11 +140,14 @@ static void do_break_pixel(Vid *v)
     if (id >= 0 && p) {
         if (p->main_addr >= 0 && p->aux_addr >= 0)
             g_snprintf(buf, sizeof buf, "Break on writes to $%04X (main) and $%04X (aux)",
-                       p->main_addr, p->aux_addr);
+                       apple2vid_tab_address(v->tab, 0, p->main_addr),
+                       apple2vid_tab_address(v->tab, 1, p->aux_addr));
         else if (p->main_addr >= 0)
-            g_snprintf(buf, sizeof buf, "Break on writes to $%04X", p->main_addr);
+            g_snprintf(buf, sizeof buf, "Break on writes to $%04X",
+                       apple2vid_tab_address(v->tab, 0, p->main_addr));
         else
-            g_snprintf(buf, sizeof buf, "Break on writes to $%04X (aux)", p->aux_addr);
+            g_snprintf(buf, sizeof buf, "Break on writes to $%04X (aux)",
+                       apple2vid_tab_address(v->tab, 1, p->aux_addr));
     } else {
         g_snprintf(buf, sizeof buf, "Nothing to break on");
     }
@@ -193,7 +197,7 @@ static void fill_switches(Vid *v)
 {
     const apple2vid_switch *sw;
     int n = apple2vid_tab_switches(v->tab, &sw), i, k;
-    for (i = 0; i < APPLE2VID_SW_COUNT; i++) {
+    for (i = 0; i < APPLE2VID_SW_MAX; i++) {
         char buf[5][96];
         if (i < n) {
             g_snprintf(buf[0], sizeof buf[0], "%s", sw[i].name);
@@ -205,8 +209,12 @@ static void fill_switches(Vid *v)
         } else {
             for (k = 0; k < 5; k++) g_snprintf(buf[k], sizeof buf[k], "-");
         }
+        /* the IIgs has one more */
+        if (i >= APPLE2VID_SW_COUNT) gtk_widget_set_visible(v->sw_break[i], i < n);
         for (k = 0; k < 5; k++) {
             gtk_label_set_text(v->sw_cell[i][k], buf[k]);
+            if (i >= APPLE2VID_SW_COUNT)
+                gtk_widget_set_visible(GTK_WIDGET(v->sw_cell[i][k]), i < n);
             if (i < n && sw[i].age >= APPLE2VID_SW_FADE)
                 gtk_widget_add_css_class(GTK_WIDGET(v->sw_cell[i][k]), "dim-label");
             else
@@ -488,10 +496,13 @@ static void on_show_memory(GtkButton *b, gpointer ud)
         return;
     }
     if (!v->show_memory) return;
-    if (p->main_addr >= 0)
-        v->show_memory(APPLE2_BANK_MAIN, p->main_addr, v->user);
-    else
-        v->show_memory(APPLE2_BANK_AUX, p->aux_addr, v->user);
+    {
+        const int aux = p->main_addr < 0;
+        const uint32_t a = apple2vid_tab_address(v->tab, aux, aux ? p->aux_addr : p->main_addr);
+        /* the IIgs's screen banks have addresses of their own */
+        v->show_memory(a > 0xFFFF ? APPLE2_BANK_CURRENT : aux ? APPLE2_BANK_AUX : APPLE2_BANK_MAIN,
+                       (int)a, v->user);
+    }
 }
 
 static void on_section(GtkNotebook *nb, GtkWidget *page, guint n, gpointer ud)
@@ -688,7 +699,7 @@ GtkWidget *dbg_video_new(apple2session *session, DbgVideoMemoryFn show_memory, g
             gtk_grid_attach(GTK_GRID(grid), h, k, 0, 1, 1);
         }
     }
-    for (i = 0; i < APPLE2VID_SW_COUNT; i++) {
+    for (i = 0; i < APPLE2VID_SW_MAX; i++) {
         GtkWidget *bk = gtk_button_new_with_label("Break on change");
         for (k = 0; k < 5; k++) {
             v->sw_cell[i][k] = GTK_LABEL(mono_label());
@@ -700,6 +711,7 @@ GtkWidget *dbg_video_new(apple2session *session, DbgVideoMemoryFn show_memory, g
         gtk_widget_set_tooltip_text(bk, "Break on a read or write of either address of this switch");
         g_signal_connect(bk, "clicked", G_CALLBACK(on_switch_break), v);
         gtk_grid_attach(GTK_GRID(grid), bk, 5, i + 1, 1, 1);
+        v->sw_break[i] = bk;
     }
     gtk_box_append(GTK_BOX(box), grid);
     scroll = gtk_scrolled_window_new();

@@ -1,5 +1,5 @@
 /*
- * Debugger window (GTK4/libadwaita) over the session's 6502 debugger engine,
+ * Debugger window (GTK4/libadwaita) over the session's debugger engine,
  * via core/include/apple2debug.h and apple2memtools.h (the same contract as
  * the astrocade, SMS and Intellivision siblings, and this window follows
  * theirs).
@@ -53,7 +53,6 @@
 #include "apple2vidtab.h"
 
 #define DISASM_WINDOW 48
-#define NREGS 6
 #define MEM_ROWS 32
 #define MEM_PAGE (MEM_ROWS * 16)
 #define POKE_MAX 64
@@ -84,8 +83,11 @@ typedef struct {
     guint history_pos;
 
     /* the registers strip */
-    GtkEntry *reg[NREGS];
-    GtkCheckButton *flag[8];  /* N V - B D I Z C, bit 7 down to bit 0 */
+    GtkEntry *reg[APPLE2DEBUG_REGS_MAX];
+    GtkLabel *reg_label[APPLE2DEBUG_REGS_MAX];
+    GtkCheckButton *flag[APPLE2DEBUG_FLAGS_MAX];
+    int reg_id[APPLE2DEBUG_REGS_MAX], flag_id[APPLE2DEBUG_FLAGS_MAX];
+    int reg_digits;           /* what the strip is laid out for: 4 or 6, 0 not yet */
     GtkLabel *beam;
     gboolean updating_flags;
     gboolean force_entries;   /* a refresh may overwrite a focused entry */
@@ -157,12 +159,6 @@ typedef struct {
 } DbgWin;
 
 static DbgWin *g_win;
-
-/* The register entries, each with how many hex digits it shows. */
-static const struct { const char *name; int reg; int digits; } k_regs[NREGS] = {
-    { "PC", APPLE2_REG_PC, 4 }, { "SP", APPLE2_REG_SP, 4 }, { "A", APPLE2_REG_A, 2 },
-    { "X", APPLE2_REG_X, 2 }, { "Y", APPLE2_REG_Y, 2 }, { "P", APPLE2_REG_P, 2 },
-};
 
 /* The tabs, in order; APPLE2_DEBUGGER_TAB takes a number or the start of a name. */
 static const char *const k_tab_names[NTABS] = {
@@ -332,10 +328,11 @@ static int parse_addr(DbgWin *w, const char *text, long *out, char *err, int err
         return 0;
     }
     a = apple2debug_label_address(w->dbg, buf);
-    if (a >= 0) { *out = a & 0xFFFF; return 1; }
+    if (a >= 0) { *out = a; return 1; }
     if (parse_num(buf, &v)) {
-        if (v < 0 || v > 0xFFFF) {
-            g_strlcpy(err, "Out of range (0 to $FFFF)", errsz);
+        const long max = (long)apple2debug_addr_mask(w->dbg);
+        if (v < 0 || v > max) {
+            g_snprintf(err, (gulong)errsz, "Out of range (0 to $%lX)", max);
             return 0;
         }
         *out = v;
@@ -345,7 +342,7 @@ static int parse_addr(DbgWin *w, const char *text, long *out, char *err, int err
         if (!err[0]) g_strlcpy(err, "Not an address or a label", errsz);
         return 0;
     }
-    *out = v & 0xFFFF;
+    *out = v & (long)apple2debug_addr_mask(w->dbg);
     return 1;
 }
 
@@ -445,30 +442,49 @@ static void settle(DbgWin *w, gboolean want_stopped)
 
 /* ---- refresh -------------------------------------------------------------- */
 
+/* The strip shows what the running machine's CPU has. */
+static void layout_regs(DbgWin *w, const apple2debug_regval *r, int nr,
+                        const apple2debug_regval *f, int nf)
+{
+    int i;
+    const int digits = apple2debug_addr_digits(w->dbg);
+    if (digits == w->reg_digits) return;
+    w->reg_digits = digits;
+    for (i = 0; i < APPLE2DEBUG_REGS_MAX; i++) {
+        gtk_widget_set_visible(gtk_widget_get_parent(GTK_WIDGET(w->reg[i])), i < nr);
+        if (i >= nr) continue;
+        w->reg_id[i] = r[i].reg;
+        gtk_label_set_text(w->reg_label[i], r[i].name);
+        gtk_editable_set_width_chars(GTK_EDITABLE(w->reg[i]), r[i].digits + 1);
+        gtk_editable_set_max_width_chars(GTK_EDITABLE(w->reg[i]), r[i].digits + 1);
+    }
+    for (i = 0; i < APPLE2DEBUG_FLAGS_MAX; i++) {
+        gtk_widget_set_visible(GTK_WIDGET(w->flag[i]), i < nf);
+        if (i >= nf) continue;
+        w->flag_id[i] = f[i].reg;
+        gtk_check_button_set_label(w->flag[i], f[i].name);
+    }
+}
+
 static void refresh_cpu(DbgWin *w)
 {
+    apple2debug_regval r[APPLE2DEBUG_REGS_MAX], f[APPLE2DEBUG_FLAGS_MAX];
+    const int nr = apple2debug_registers(w->dbg, r), nf = apple2debug_flags(w->dbg, f);
     apple2debug_cpu c;
     char buf[200];
     int i;
     apple2debug_cpu_get(w->dbg, &c);
-    {
-        const int vals[NREGS] = { c.pc, c.sp, c.a, c.x, c.y, c.p };
-        for (i = 0; i < NREGS; i++) {
-            g_snprintf(buf, sizeof buf, "%0*X", k_regs[i].digits, (unsigned)vals[i]);
-            set_entry(w, w->reg[i], buf);
-        }
+    layout_regs(w, r, nr, f, nf);
+    for (i = 0; i < nr; i++) {
+        g_snprintf(buf, sizeof buf, "%0*X", r[i].digits, (unsigned)r[i].value);
+        set_entry(w, w->reg[i], buf);
     }
-    {
-        /* bit 5 has no name; it reads 1 on a 6502 */
-        const int flags[8] = { c.nf, c.vf, (c.p & 0x20) != 0, c.bf, c.df, c.if_, c.zf, c.cf };
-        w->updating_flags = TRUE;
-        for (i = 0; i < 8; i++)
-            gtk_check_button_set_active(w->flag[i], flags[i] != 0);
-        w->updating_flags = FALSE;
-    }
+    w->updating_flags = TRUE;
+    for (i = 0; i < nf; i++) gtk_check_button_set_active(w->flag[i], f[i].value != 0);
+    w->updating_flags = FALSE;
     g_snprintf(buf, sizeof buf, "%s   cycle %llu   line %d   frame %u%s",
-               c.is_65c02 ? "65C02" : "6502", (unsigned long long)c.cycles, c.line, c.frame,
-               c.jammed ? "   JAMMED" : "");
+               c.is_65816 ? "65816" : c.is_65c02 ? "65C02" : "6502",
+               (unsigned long long)c.cycles, c.line, c.frame, c.jammed ? "   JAMMED" : "");
     gtk_label_set_text(w->beam, buf);
 }
 
@@ -510,33 +526,36 @@ static void refresh_mem(DbgWin *w)
     uint8_t data[MEM_PAGE];
     GString *str = g_string_new(NULL);
     GtkTextBuffer *b = gtk_text_view_get_buffer(w->mem_view);
-    uint16_t blo = 0, bhi = 0xFFFF;
+    const int dg = apple2debug_addr_digits(w->dbg);
+    uint32_t blo = 0, bhi = apple2debug_addr_mask(w->dbg);
     char head[160];
     int row, col;
 
     mem_bank_labels(w);
     memset(data, 0, sizeof data);
     if (w->mem_bank == APPLE2_BANK_CURRENT)
-        apple2debug_read(w->dbg, (uint16_t)w->mem_base, data, MEM_PAGE);
+        apple2debug_read(w->dbg, (uint32_t)w->mem_base, data, MEM_PAGE);
     else {
         apple2debug_bank_range(w->dbg, w->mem_bank, &blo, &bhi);
-        apple2debug_read_bank(w->dbg, w->mem_bank, (uint16_t)w->mem_base, data, MEM_PAGE);
+        apple2debug_read_bank(w->dbg, w->mem_bank, (uint32_t)w->mem_base, data, MEM_PAGE);
     }
-    g_snprintf(head, sizeof head, "Bank: %s   $%04X-$%04X", apple2debug_bank_name(w->mem_bank), blo, bhi);
+    g_snprintf(head, sizeof head, "Bank: %s   $%0*X-$%0*X", apple2debug_bank_name(w->mem_bank), dg, blo,
+               dg, bhi);
     gtk_label_set_text(w->mem_head, head);
-    g_string_append(str, "      0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\n");
+    g_string_append_printf(str, "%*s", dg + 2, "");
+    g_string_append(str, "0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\n");
     for (row = 0; row < MEM_ROWS; row++) {
-        g_string_append_printf(str, "%04X  ", w->mem_base + row * 16);
+        g_string_append_printf(str, "%0*X  ", dg, (unsigned)(w->mem_base + row * 16));
         for (col = 0; col < 16; col++) {
             const int a = w->mem_base + row * 16 + col;
-            if (a < blo || a > bhi) g_string_append(str, "-- ");   /* outside the bank */
+            if ((uint32_t)a < blo || (uint32_t)a > bhi) g_string_append(str, "-- ");   /* outside the bank */
             else g_string_append_printf(str, "%02X ", data[row * 16 + col]);
         }
         g_string_append_c(str, ' ');
         for (col = 0; col < 16; col++) {
             const int a = w->mem_base + row * 16 + col;
             uint8_t ch = data[row * 16 + col] & 0x7F;   /* Apple II text has bit 7 set */
-            g_string_append_c(str, (a >= blo && a <= bhi && ch >= 0x20 && ch <= 0x7E) ? (char)ch : '.');
+            g_string_append_c(str, ((uint32_t)a >= blo && (uint32_t)a <= bhi && ch >= 0x20 && ch <= 0x7E) ? (char)ch : '.');
         }
         g_string_append_c(str, '\n');
     }
@@ -558,10 +577,10 @@ static void refresh_mem(DbgWin *w)
             line = (a - w->mem_base) / 16 + 1;
             col = (a - w->mem_base) % 16;
             next = a < w->mem_hl_hi && col < 15;
-            gtk_text_buffer_get_iter_at_line_offset(b, &s, line, 6 + col * 3);
-            gtk_text_buffer_get_iter_at_line_offset(b, &e, line, 6 + col * 3 + (next ? 3 : 2));
+            gtk_text_buffer_get_iter_at_line_offset(b, &s, line, dg + 2 + col * 3);
+            gtk_text_buffer_get_iter_at_line_offset(b, &e, line, dg + 2 + col * 3 + (next ? 3 : 2));
             gtk_text_buffer_apply_tag_by_name(b, "mark", &s, &e);
-            off = 6 + 48 + 1 + col;
+            off = dg + 2 + 48 + 1 + col;
             gtk_text_buffer_get_iter_at_line_offset(b, &s, line, off);
             gtk_text_buffer_get_iter_at_line_offset(b, &e, line, off + 1);
             gtk_text_buffer_apply_tag_by_name(b, "mark", &s, &e);
@@ -583,11 +602,11 @@ static void refresh_disasm(DbgWin *w)
     if (gtk_check_button_get_active(w->follow_pc)) {
         apple2debug_cpu c;
         apple2debug_cpu_get(w->dbg, &c);
-        w->disasm_top = apple2debug_row_address(w->dbg, (uint16_t)c.pc, -(DISASM_WINDOW / 3));
+        w->disasm_top = apple2debug_row_address(w->dbg, (uint32_t)c.pc, -(DISASM_WINDOW / 3));
         if (w->disasm_top > c.pc) w->disasm_top = 0;   /* near $0000 it wraps: start at the bottom */
     }
 
-    n = apple2debug_disassemble(w->dbg, (uint16_t)w->disasm_top, lines, DISASM_WINDOW, &pc_line);
+    n = apple2debug_disassemble(w->dbg, (uint32_t)w->disasm_top, lines, DISASM_WINDOW, &pc_line);
     for (i = 0; i < n; i++) {
         /* a label gets a line of its own above its instruction */
         if (lines[i].label[0]) {
@@ -596,17 +615,18 @@ static void refresh_disasm(DbgWin *w)
             w->line_addr[line++] = -1;
         }
         head = str->len;
-        g_string_append_printf(str, "%s%c %04X  %-11s %-16s",
+        g_string_append_printf(str, "%s%c %0*X  %-11s %-16s",
                                lines[i].has_breakpoint ? "\xe2\x97\x8f" : " ",
                                lines[i].is_pc ? '>' : ' ',
-                               lines[i].address, lines[i].bytes, lines[i].disasm);
+                               apple2debug_addr_digits(w->dbg), lines[i].address, lines[i].bytes,
+                               lines[i].disasm);
         dim_from[line] = -1;
         if (lines[i].comment[0]) {
             dim_from[line] = (int)g_utf8_strlen(str->str + head, -1);
             g_string_append_printf(str, "; %s", lines[i].comment);
         }
         g_string_append_c(str, '\n');
-        if (lines[i].address == w->selected) sel_line = line;
+        if ((int)lines[i].address == w->selected) sel_line = line;
         if (i == pc_line) pc_buf = line;
         w->line_addr[line++] = lines[i].address;
     }
@@ -678,7 +698,7 @@ static void refresh_slots(DbgWin *w)
 {
     static char io[4096];
     apple2debug_slot slots[16];
-    apple2debug_region reg[64];
+    static apple2debug_region reg[128];
     GString *sig = g_string_new(NULL);
     int n, i;
 
@@ -704,9 +724,9 @@ static void refresh_slots(DbgWin *w)
         g_string_free(sig, TRUE);
 
     sig = g_string_new(NULL);
-    n = apple2debug_memory_map(w->dbg, reg, 64);
+    n = apple2debug_memory_map(w->dbg, reg, 128);
     for (i = 0; i < n; i++)
-        g_string_append_printf(sig, "%04X-%04X/%d%d/%s\n", reg[i].lo, reg[i].hi,
+        g_string_append_printf(sig, "%06X-%06X/%d%d/%s\n", reg[i].lo, reg[i].hi,
                                reg[i].readable, reg[i].writable, reg[i].name);
     if (!w->map_sig || !g_string_equal(sig, w->map_sig)) {
         grid_clear(w->map_grid);
@@ -714,8 +734,9 @@ static void refresh_slots(DbgWin *w)
         grid_cell(w->map_grid, 1, 0, "Access", TRUE);
         grid_cell(w->map_grid, 2, 0, "Region", TRUE);
         for (i = 0; i < n; i++) {
-            char range[16], acc[4];
-            g_snprintf(range, sizeof range, "$%04X-$%04X", reg[i].lo, reg[i].hi);
+            char range[24], acc[4];
+            const int dg = apple2debug_addr_digits(w->dbg);
+            g_snprintf(range, sizeof range, "$%0*X-$%0*X", dg, reg[i].lo, dg, reg[i].hi);
             g_snprintf(acc, sizeof acc, "%c%c", reg[i].readable ? 'R' : '-',
                        reg[i].writable ? 'W' : '-');
             grid_cell(w->map_grid, 0, i + 1, range, FALSE);
@@ -902,7 +923,7 @@ static void on_wt_remove(GtkButton *b, gpointer ud)
 static void on_wt_memory(GtkButton *b, gpointer ud)
 {
     DbgWin *w = ud;
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     int bank;
     if (!apple2watch_range_bank(w->dbg, GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "wt-idx")),
                                 &bank, &lo, &hi)) {
@@ -915,7 +936,7 @@ static void on_wt_memory(GtkButton *b, gpointer ud)
 
 /* Break when the watched bytes change: a write whose value differs from the
  * byte it replaced. */
-static void break_on_change(DbgWin *w, uint16_t lo, uint16_t hi)
+static void break_on_change(DbgWin *w, uint32_t lo, uint32_t hi)
 {
     char err[256] = "";
     if (apple2debug_breakpoint_add(w->dbg, APPLE2DEBUG_BP_WRITE, lo, hi, "value != old", err,
@@ -931,7 +952,7 @@ static void break_on_change(DbgWin *w, uint16_t lo, uint16_t hi)
 static void on_wt_break(GtkButton *b, gpointer ud)
 {
     DbgWin *w = ud;
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     if (!apple2watch_range(w->dbg, GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "wt-idx")),
                           &lo, &hi)) {
         toast(w, "That watch does not resolve to an address yet");
@@ -1023,7 +1044,7 @@ static void refresh_hist(DbgWin *w, int idx, gboolean force)
     const gboolean on = apple2debug_trace_enabled(w->dbg) != 0;
     const gboolean stopped = apple2debug_is_stopped(w->dbg) != 0;
     const int count = apple2debug_trace_count(w->dbg);
-    uint16_t lo = 0, hi = 0xFFFF;
+    uint32_t lo = 0, hi = apple2debug_addr_mask(w->dbg);
     int filter = APPLE2DEBUG_TRACE_ALL, n, i, shown = 0, matched = 0;
     uint64_t sig;
     apple2debug_trace newest;
@@ -1262,7 +1283,7 @@ static void on_run_to_cursor(GtkButton *b, gpointer ud)
         toast(w, "Select a disassembly line to run to");
         return;
     }
-    apple2debug_run_to(w->dbg, (uint16_t)w->selected);
+    apple2debug_run_to(w->dbg, (uint32_t)w->selected);
     settle(w, TRUE);
     refresh_now(w);
 }
@@ -1274,7 +1295,7 @@ static void toggle_selected(DbgWin *w)
         toast(w, "Select a disassembly line first");
         return;
     }
-    apple2debug_breakpoint_toggle(w->dbg, (uint16_t)w->selected);
+    apple2debug_breakpoint_toggle(w->dbg, (uint32_t)w->selected);
     refresh_now(w);
 }
 
@@ -1385,9 +1406,9 @@ static void on_reg_activate(GtkEntry *entry, gpointer ud)
     if (!apple2debug_is_stopped(w->dbg))
         toast(w, "Stop the machine to edit the registers");
     else if (parse_num(gtk_editable_get_text(GTK_EDITABLE(entry)), &v)) {
-        /* SP is shown as the stack address, $0100-$01FF */
-        if (k_regs[i].reg == APPLE2_REG_SP) v = 0x100 | (v & 0xFF);
-        apple2debug_cpu_set(w->dbg, k_regs[i].reg, (int)v);
+        /* a 6502's SP is shown as the stack address, $0100-$01FF */
+        if (w->reg_id[i] == APPLE2_REG_SP && w->reg_digits == 4) v = 0x100 | (v & 0xFF);
+        apple2debug_cpu_set(w->dbg, w->reg_id[i], (int)v);
     }
     /* Enter ends the edit: show the engine's value, or put the old one back */
     w->force_entries = TRUE;
@@ -1399,16 +1420,13 @@ static void on_flag_toggled(GtkCheckButton *b, gpointer ud)
 {
     DbgWin *w = ud;
     int i = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "flag"));
-    static const int regs[8] = { APPLE2_FLAG_N, APPLE2_FLAG_V, -1, APPLE2_FLAG_B,
-                                 APPLE2_FLAG_D, APPLE2_FLAG_I, APPLE2_FLAG_Z, APPLE2_FLAG_C };
     if (w->updating_flags) return;
     if (!apple2debug_is_stopped(w->dbg)) {
         toast(w, "Stop the machine to edit the registers");
         refresh_cpu(w);           /* put the box back */
         return;
     }
-    if (regs[i] >= 0)           /* bit 5 has no name and is not settable */
-        apple2debug_cpu_set(w->dbg, regs[i], gtk_check_button_get_active(b));
+    apple2debug_cpu_set(w->dbg, w->flag_id[i], gtk_check_button_get_active(b));
     refresh_now(w);
 }
 
@@ -1434,9 +1452,9 @@ static void on_mem_write(GtkEntry *entry, gpointer ud)
     if (ok) {
         for (i = 0; i < n; i++) {
             if (w->mem_bank == APPLE2_BANK_CURRENT)
-                apple2debug_write(w->dbg, (uint16_t)(a + i), bytes[i]);
+                apple2debug_write(w->dbg, (uint32_t)(a + i), bytes[i]);
             else
-                apple2debug_write_bank(w->dbg, w->mem_bank, (uint16_t)(a + i), bytes[i]);
+                apple2debug_write_bank(w->dbg, w->mem_bank, (uint32_t)(a + i), bytes[i]);
         }
         gtk_editable_set_text(GTK_EDITABLE(entry), "");
         refresh_now(w);
@@ -1448,11 +1466,11 @@ static void on_mem_write(GtkEntry *entry, gpointer ud)
 
 static void mem_set_base(DbgWin *w, int base)
 {
-    int lo = 0, hi = 0xFFFF;
-    uint16_t blo, bhi;
+    int lo = 0, hi = (int)apple2debug_addr_mask(w->dbg);
+    uint32_t blo, bhi;
     if (w->mem_bank != APPLE2_BANK_CURRENT && apple2debug_bank_range(w->dbg, w->mem_bank, &blo, &bhi)) {
-        lo = blo;
-        hi = bhi;
+        lo = (int)blo;
+        hi = (int)bhi;
     }
     if (base > hi + 1 - MEM_PAGE) base = hi + 1 - MEM_PAGE;
     if (base < lo) base = lo;
@@ -1517,7 +1535,7 @@ static void on_mem_goto(GtkEntry *entry, gpointer ud)
 {
     DbgWin *w = ud;
     const char *text = gtk_editable_get_text(GTK_EDITABLE(entry));
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     int bank;
     if (!apple2sym_parse_range_bank(w->dbg, text, &bank, &lo, &hi)) {
         toast(w, "Not an address, a label or a range (prefixes: aux: main: lc1: lc2: lchi: rom:)");
@@ -1529,41 +1547,7 @@ static void on_mem_goto(GtkEntry *entry, gpointer ud)
         toast(w, "This machine has no such bank");
         return;
     }
-    show_in_memory_bank(w, bank, lo, hi);
-}
-
-/* Next/previous match after/before `from` inside the chosen bank, wrapping once:
- * 1 found, 0 none, -1 while running. */
-static int search_bank(DbgWin *w, const uint8_t *pat, int n, uint8_t mask, int flags, int from,
-                       int backward, uint16_t *found)
-{
-    uint16_t blo, bhi;
-    uint16_t *hits;
-    int span[2][2], pass, cnt, r = 0;
-
-    if (!apple2debug_bank_range(w->dbg, w->mem_bank, &blo, &bhi)) return 0;
-    if (backward) {   /* before `from`, then from it to the end */
-        span[0][0] = blo; span[0][1] = from - 1;
-        span[1][0] = from; span[1][1] = bhi;
-    } else {          /* after `from`, then the start up to it */
-        span[0][0] = from + 1; span[0][1] = bhi;
-        span[1][0] = blo; span[1][1] = from;
-    }
-    hits = g_new(uint16_t, 0x10000);
-    for (pass = 0; pass < 2 && !r; pass++) {
-        const int lo = span[pass][0] < blo ? blo : span[pass][0];
-        const int hi = span[pass][1] > bhi ? bhi : span[pass][1];
-        if (lo > hi) continue;
-        cnt = apple2debug_search_bank(w->dbg, w->mem_bank, pat, n, mask, flags, (uint16_t)lo,
-                                      (uint16_t)hi, hits, backward ? 0x10000 : 1);
-        if (cnt < 0) { r = -1; break; }
-        if (cnt > 0) {
-            *found = hits[backward ? cnt - 1 : 0];
-            r = 1;
-        }
-    }
-    g_free(hits);
-    return r;
+    show_in_memory_bank(w, bank, (int)lo, (int)hi);
 }
 
 /* Find Next / Find Previous: from the highlight (else the top of the page). */
@@ -1574,7 +1558,7 @@ static void on_search(GtkWidget *button, gpointer ud)
     uint8_t pat[APPLE2SEARCH_MAX], mask;
     int n, flags, r;
     int from;
-    uint16_t found = 0;
+    uint32_t found = 0;
 
     if (!apple2search_parse((int)gtk_drop_down_get_selected(w->srch_kind),
                            gtk_editable_get_text(GTK_EDITABLE(w->srch_entry)),
@@ -1590,14 +1574,13 @@ static void on_search(GtkWidget *button, gpointer ud)
         from = w->mem_hl_lo;
     else
         from = backward ? w->mem_base : w->mem_base - 1;
-    if (w->mem_bank == APPLE2_BANK_CURRENT)
-        r = apple2debug_search_next(w->dbg, pat, n, mask, flags, (uint16_t)from, backward, &found);
-    else
-        r = search_bank(w, pat, n, mask, flags, from, backward, &found);
+    if (from < 0) from = (int)apple2debug_addr_mask(w->dbg);
+    r = apple2debug_search_next_bank(w->dbg, w->mem_bank, pat, n, mask, flags, (uint32_t)from,
+                                     backward, &found);
     if (r > 0) {
         char msg[64];
         g_snprintf(msg, sizeof msg, "Found at $%04X", found);
-        show_in_memory(w, found, found + n - 1);
+        show_in_memory(w, (int)found, (int)found + n - 1);
         gtk_label_set_text(w->srch_note, msg);
     } else if (r == 0) {
         gtk_label_set_text(w->srch_note, "Not found");
@@ -1641,7 +1624,7 @@ static void on_disasm_click(GtkGestureClick *g, int n, double x, double y, gpoin
     gutter = bx < r.x;
     w->selected = w->line_addr[line];
     if ((n == 1 && gutter) || (n == 2 && !gutter))
-        apple2debug_breakpoint_toggle(w->dbg, (uint16_t)w->selected);
+        apple2debug_breakpoint_toggle(w->dbg, (uint32_t)w->selected);
     refresh_disasm(w);
 }
 
@@ -1673,7 +1656,7 @@ static gboolean on_disasm_scroll(GtkEventControllerScroll *c, double dx, double 
     (void)c; (void)dx;
     if (!rows) rows = dy > 0 ? 1 : -1;
     gtk_check_button_set_active(w->follow_pc, FALSE);
-    w->disasm_top = apple2debug_row_address(w->dbg, (uint16_t)w->disasm_top, rows);
+    w->disasm_top = apple2debug_row_address(w->dbg, (uint32_t)w->disasm_top, rows);
     refresh_disasm(w);
     return TRUE;
 }
@@ -1715,7 +1698,7 @@ static void on_bp_add(GtkWidget *wgt, gpointer ud)
         gtk_label_set_text(w->bp_msg, err);
         return;
     }
-    id = apple2debug_breakpoint_add(w->dbg, types[sel], (uint16_t)a, (uint16_t)b,
+    id = apple2debug_breakpoint_add(w->dbg, types[sel], (uint32_t)a, (uint32_t)b,
                                   gtk_editable_get_text(GTK_EDITABLE(w->bp_cond)),
                                   err, sizeof err);
     if (id < 0) {
@@ -2100,7 +2083,7 @@ static GtkWidget *build_console(DbgWin *w)
 
     gtk_box_append(GTK_BOX(box), scroll);
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(w->console_in));
-    set_text_at(w->console_out, "Apple II debugger console (6502). Type 'help' for every command. "
+    set_text_at(w->console_out, "Apple II debugger console. Type 'help' for every command. "
                                 "Numbers: $C000, 0xC000, C000h, 49152, %1010.\n", TRUE);
     return padded(box);
 }
@@ -2112,23 +2095,21 @@ static GtkWidget *build_regs(DbgWin *w)
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     GtkWidget *regs1 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget *flags = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    static const char *const fnames[8] = { "N", "V", "-", "B", "D", "I", "Z", "C" };
     int i;
-    for (i = 0; i < NREGS; i++) {
+    for (i = 0; i < APPLE2DEBUG_REGS_MAX; i++) {
+        GtkWidget *cell;
         w->reg[i] = GTK_ENTRY(gtk_entry_new());
-        gtk_entry_set_max_length(w->reg[i], 6);
-        gtk_editable_set_width_chars(GTK_EDITABLE(w->reg[i]), k_regs[i].digits + 1);
-        gtk_editable_set_max_width_chars(GTK_EDITABLE(w->reg[i]), k_regs[i].digits + 1);
+        gtk_entry_set_max_length(w->reg[i], 8);
         gtk_widget_add_css_class(GTK_WIDGET(w->reg[i]), "monospace");
         g_object_set_data(G_OBJECT(w->reg[i]), "reg", GINT_TO_POINTER(i));
         g_signal_connect(w->reg[i], "activate", G_CALLBACK(on_reg_activate), w);
-        gtk_box_append(GTK_BOX(regs1), labeled(k_regs[i].name, GTK_WIDGET(w->reg[i])));
+        cell = labeled("", GTK_WIDGET(w->reg[i]));
+        w->reg_label[i] = GTK_LABEL(gtk_widget_get_first_child(cell));
+        gtk_box_append(GTK_BOX(regs1), cell);
     }
-    for (i = 0; i < 8; i++) {
-        w->flag[i] = GTK_CHECK_BUTTON(gtk_check_button_new_with_label(fnames[i]));
+    for (i = 0; i < APPLE2DEBUG_FLAGS_MAX; i++) {
+        w->flag[i] = GTK_CHECK_BUTTON(gtk_check_button_new_with_label(""));
         g_object_set_data(G_OBJECT(w->flag[i]), "flag", GINT_TO_POINTER(i));
-        /* bit 5 is unused: shown, not editable */
-        if (i == 2) gtk_widget_set_sensitive(GTK_WIDGET(w->flag[i]), FALSE);
         g_signal_connect(w->flag[i], "toggled", G_CALLBACK(on_flag_toggled), w);
         gtk_box_append(GTK_BOX(flags), GTK_WIDGET(w->flag[i]));
     }
@@ -2608,7 +2589,7 @@ void apple2_debugger_show(GtkWindow *parent, apple2session *session)
     {
         const char *wt = g_getenv("APPLE2_WATCH"), *wb = g_getenv("APPLE2_WATCH_BREAK"),
                    *mg = g_getenv("APPLE2_MEM_GOTO");
-        uint16_t lo, hi;
+        uint32_t lo, hi;
         if (wt && *wt) apple2watch_add(wt);
         if (wb && *wb && apple2sym_parse_range(w->dbg, wb, &lo, &hi)) break_on_change(w, lo, hi);
         if (mg && *mg) {

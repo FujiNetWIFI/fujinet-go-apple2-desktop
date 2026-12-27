@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "apple2session.h"
+#include "machine.h"
 
 /* --- libretro key codes (libretro.h RETROK_*) ---------------------------- */
 #define RK_BACKSPACE 8
@@ -92,7 +93,7 @@ static unsigned special_keycode(uint32_t keysym)
  * is what an Apple II keyboard is. Only the keycode is derived this way; the
  * character actually typed is passed through untouched, so a non-US layout
  * still types correctly and only Ctrl combos would resolve oddly. */
-static uint32_t unshift_us(uint32_t ch)
+uint32_t apple2_unshift_us(uint32_t ch)
 {
     switch (ch) {
     case '!': return '1';
@@ -141,7 +142,7 @@ int apple2_key_from_event(uint32_t keysym, uint32_t unicode, int ctrl_down,
          * back to the keysym, which for ASCII printables IS the character. */
         ch = unicode ? unicode : keysym;
         if (ch < 0x20 || ch > 0x7E) return 0; /* not a key the II has */
-        keycode = (unsigned)unshift_us(ch);
+        keycode = (unsigned)apple2_unshift_us(ch);
         if (ch == ' ') keycode = RK_SPACE;
         /* Ctrl combos: the core resolves them from the keycode, and a stray
          * control character would be interpreted as text. */

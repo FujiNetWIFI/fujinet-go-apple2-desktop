@@ -38,7 +38,7 @@ static volatile int g_last_kind;
     } while (0)
 
 /* Fires on the emulator thread. */
-static void on_stop(void *user, int kind, uint16_t pc)
+static void on_stop(void *user, int kind, uint32_t pc)
 {
     (void)user; (void)pc;
     g_last_kind = kind;
@@ -77,7 +77,7 @@ static int wait_running(apple2debug *d, int ms)
     return 0;
 }
 
-static void poke(apple2debug *d, uint16_t a, const uint8_t *b, int n)
+static void poke(apple2debug *d, uint32_t a, const uint8_t *b, int n)
 {
     int i;
     for (i = 0; i < n; i++) apple2debug_write(d, (uint16_t)(a + i), b[i]);
@@ -376,7 +376,7 @@ int main(void)
     /* ---- search ------------------------------------------------------------------------------------------------------------ */
     {
         static const uint8_t magic[] = { 0xDE, 0xAD, 0xBE, 0xEF };
-        uint16_t hit[4], one;
+        uint32_t hit[4], one;
         poke(d, 0x0340, magic, 4);
         n = apple2debug_search(d, magic, 4, 0xFF, 0, 0x0300, 0x03FF, hit, 4);
         CHECK(n == 1 && hit[0] == 0x0340, "search n %d", n);
@@ -417,7 +417,7 @@ int main(void)
     /* ---- symbols ------------------------------------------------------------------------------------------------------------------- */
     {
         char nm[64];
-        uint16_t off = 0, a;
+        uint32_t off = 0, a;
         CHECK(apple2debug_label_address(d, "COUT") == 0xFDED, "COUT = %d", apple2debug_label_address(d, "COUT"));
         CHECK(apple2debug_label_address(d, "SPKR") == 0xC030, "SPKR");
         CHECK(apple2debug_label_address(d, "NOSUCHLABEL") == -1, "unknown label");

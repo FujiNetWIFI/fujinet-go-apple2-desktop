@@ -270,7 +270,7 @@ QPainterPath applePath(const QPointF &c, qreal s)
     leaf.moveTo(c + QPointF(0.04 * s, -0.4 * s));
     leaf.quadTo(c + QPointF(0.12 * s, -0.95 * s), c + QPointF(0.52 * s, -0.82 * s));
     leaf.quadTo(c + QPointF(0.36 * s, -0.42 * s), c + QPointF(0.04 * s, -0.4 * s));
-    return body.united(leaf);
+    return body.united(leaf).simplified();
 }
 
 /* A polygon with its corners rounded to a radius (a quadratic curve through each vertex). */
@@ -1095,10 +1095,22 @@ public:
     explicit KeyboardWidget(apple2session *session) : m_session(session)
     {
         setFocusPolicy(Qt::NoFocus);
+        reload();
+    }
+
+    /* Takes the running machine's keyboard; true when that changed the size. */
+    bool reload()
+    {
         float wide = 0, tall = 0;
-        m_caps = apple2session_keyboard_layout(&m_count, &wide, &tall);
+        const apple2_keycap *was = m_caps;
+        m_caps = apple2session_keyboard_layout(m_session, &m_count, &wide, &tall);
+        if (m_caps == was) return false;
+        m_gs = apple2session_is_iigs(m_session) != 0;
+        m_down = -1;
         m_state.assign((size_t)m_count, 0);
         setFixedSize(qCeil(wide * kUnit) + 2 * kMargin, qCeil(tall * kUnit) + 2 * kMargin);
+        update();
+        return true;
     }
 
     /* Lets go of every cap that is down and every latch but Caps Lock. */
@@ -1168,9 +1180,9 @@ private:
 
     int capAt(const QPointF &pos) const
     {
-        for (int idx = m_count - 1; idx >= 0; --idx)
-            if (capRect(idx).contains(pos)) return idx;
-        return -1;
+        const int idx = apple2session_keyboard_hit(m_session, float((pos.x() - kMargin) / kUnit),
+                                                   float((pos.y() - kMargin) / kUnit));
+        return idx < m_count ? idx : -1;
     }
 
     static bool isArrow(const apple2_keycap &cap)
@@ -1179,18 +1191,97 @@ private:
                cap.keysym <= APPLE2SESSION_KEYSYM_DOWN;
     }
 
+    /* A cap's outline: a rounded rectangle, or an L when it has a notch. */
+    static QPainterPath capPath(const apple2_keycap &cap, const QRectF &face)
+    {
+        QPainterPath path;
+        if (cap.notch_w <= 0) {
+            path.addRoundedRect(face, 4, 4);
+            return path;
+        }
+        const qreal nx = face.left() + cap.notch_w * kUnit, ny = face.top() + cap.notch_h * kUnit;
+        return roundedPolygon(QPolygonF() << QPointF(nx, face.top()) << face.topRight() << face.bottomRight()
+                                          << face.bottomLeft() << QPointF(face.left(), ny) << QPointF(nx, ny), 4);
+    }
+
+    /* The looped square of the Command key. */
+    static QPainterPath commandPath(const QPointF &c, qreal size)
+    {
+        const qreal rad = size * 0.17, half = size * 0.16, arm = half + rad;
+        const auto loop = [&](qreal sx, qreal sy) {
+            return QRectF(c.x() + sx * arm - rad, c.y() + sy * arm - rad, 2 * rad, 2 * rad);
+        };
+        QPainterPath path(c + QPointF(half, -arm));
+        path.arcTo(loop(1, -1), 180, -270);
+        path.lineTo(c + QPointF(-arm, -half));
+        path.arcTo(loop(-1, -1), 270, -270);
+        path.lineTo(c + QPointF(-half, arm));
+        path.arcTo(loop(-1, 1), 0, -270);
+        path.lineTo(c + QPointF(arm, half));
+        path.arcTo(loop(1, 1), 90, -270);
+        path.closeSubpath();
+        return path;
+    }
+
+    /* The IIgs prints its legends slanted, in lower case, at the lower left. */
+    void paintGsLegends(QPainter &pnt, const apple2_keycap &cap, const QRectF &face, const QColor &ink)
+    {
+        const auto print = [&](const QString &text, int size, qreal left, qreal top, qreal tall) {
+            QFont fnt = pixelFont(font(), size, false);
+            fnt.setItalic(true);
+            const QRectF box(face.left() + left * kUnit, face.top() + top * kUnit, face.width() - left * kUnit, tall * kUnit);
+            while (fnt.pixelSize() > 5 && QFontMetricsF(fnt).horizontalAdvance(text) > box.width())
+                fnt.setPixelSize(fnt.pixelSize() - 1);
+            pnt.setFont(fnt);
+            pnt.drawText(box, Qt::AlignLeft | Qt::AlignVCenter, text);
+        };
+        const QString legend = local(cap.legend);
+        const qreal foot = face.height() / kUnit - 0.5;
+        pnt.setPen(ink);
+        if (cap.kind == APPLE2_KEYCAP_RESET) {
+            const QPointF tip(face.left() + 0.12 * kUnit, face.center().y());
+            print(legend, 9, 0.48, 0, face.height() / kUnit);
+            pnt.setPen(QPen(ink, 1.2));
+            pnt.setBrush(Qt::NoBrush);
+            pnt.drawPolygon(QPolygonF() << tip << tip + QPointF(0.24 * kUnit, -0.15 * kUnit)
+                                        << tip + QPointF(0.24 * kUnit, 0.15 * kUnit));
+        } else if (cap.kind == APPLE2_KEYCAP_MODIFIER && cap.keysym == APPLE2_MOD_COMMAND) {
+            pnt.setPen(QPen(ink, 1.2));
+            pnt.setBrush(Qt::NoBrush);
+            pnt.drawPath(applePath(QPointF(face.left() + 0.36 * kUnit, face.center().y() + 1), 0.27 * kUnit));
+            pnt.drawPath(commandPath(QPointF(face.right() - 0.36 * kUnit, face.center().y() + 1), 0.5 * kUnit));
+        } else if (isArrow(cap)) {
+            paintArrow(pnt, face, cap.keysym, ink);
+        } else if (cap.kind == APPLE2_KEYCAP_CHAR && cap.shifted) {
+            print(local(cap.shifted), 11, 0.18, 0.04, 0.42);
+            print(legend, 11, 0.18, 0.44, 0.42);
+        } else if (legend.contains(QLatin1Char(' '))) {
+            print(legend.section(QLatin1Char(' '), 0, 0), 9, 0.1, 0.14, 0.34);
+            print(legend.section(QLatin1Char(' '), 1), 9, 0.1, 0.46, 0.34);
+        } else if (!legend.isEmpty()) {
+            const bool word = legend.size() > 1;
+            print(legend, word ? 10 : 12, word ? 0.1 : 0.18, foot, 0.44);
+        }
+    }
+
     void paintCap(QPainter &pnt, int idx)
     {
         const apple2_keycap &cap = m_caps[idx];
         const int state = m_state[(size_t)idx];
         const bool lit = (state & 1) != 0, latched = (state & 2) != 0;
         QRectF face = capRect(idx).adjusted(1.5, 1.5, -1.5, -2.5);
-        const QColor base = cap.kind == APPLE2_KEYCAP_RESET ? kKbReset
+        if (cap.kind == APPLE2_KEYCAP_BLANK) {
+            pnt.setPen(QPen(kKbSide, 1));
+            pnt.setBrush(kKbMod);
+            pnt.drawRect(face);
+            return;
+        }
+        const QColor base = m_gs ? kKbAlpha : cap.kind == APPLE2_KEYCAP_RESET ? kKbReset
                           : cap.kind == APPLE2_KEYCAP_CHAR || cap.kind == APPLE2_KEYCAP_SPACE ? kKbAlpha : kKbMod;
         /* the cap's side, then its face (pushed down while it is) */
         pnt.setPen(Qt::NoPen);
         pnt.setBrush(kKbSide);
-        pnt.drawRoundedRect(face.translated(0, 2), 4, 4);
+        pnt.drawPath(capPath(cap, face).translated(0, 2));
         if (lit) face.translate(0, 1.5);
         QLinearGradient grad(face.topLeft(), face.bottomLeft());
         const QColor top = lit ? apple2CtlAccent().lighter(125) : base.lighter(106);
@@ -1198,11 +1289,13 @@ private:
         grad.setColorAt(1, lit ? apple2CtlAccent() : base.darker(103));
         pnt.setPen(QPen(lit ? apple2CtlAccentDark() : kKbSide, 1));
         pnt.setBrush(grad);
-        pnt.drawRoundedRect(face, 4, 4);
+        pnt.drawPath(capPath(cap, face));
 
         pnt.setPen(lit ? apple2CtlAccentInk() : kKbInk);
         const QFont fnt = font();
-        if (cap.kind == APPLE2_KEYCAP_APPLE) {
+        if (m_gs) {
+            paintGsLegends(pnt, cap, face, lit ? apple2CtlAccentInk() : kKbInk);
+        } else if (cap.kind == APPLE2_KEYCAP_APPLE) {
             /* an outline apple on Open, a filled one on Option (Closed), the word below */
             const QPointF c(face.center().x(), face.top() + face.height() * 0.4);
             const qreal s = face.height() * 0.36;
@@ -1259,6 +1352,7 @@ private:
     apple2session *m_session;
     const apple2_keycap *m_caps = nullptr;
     int m_count = 0;
+    bool m_gs = false;                  /* the IIgs's keyboard */
     std::vector<int> m_state;
     int m_down = -1;
 };
@@ -1425,7 +1519,7 @@ ControllersWindow::ControllersWindow(apple2session *session, QWidget *parent)
     m_keyboardBox = new QCheckBox(QStringLiteral("Keyboard"));
     m_keyboardBox->setObjectName(QStringLiteral("keyboardBox"));
     m_keyboardBox->setFocusPolicy(Qt::NoFocus);
-    m_keyboardBox->setToolTip(QStringLiteral("Show the Apple //e keyboard: click a key to type it"));
+    m_keyboardBox->setToolTip(QStringLiteral("Show the machine's own keyboard: click a key to type it"));
     m_keyboardBox->setChecked(apple2session_get_int(session, "controllers_keyboard", 0) > 0);
     connect(m_keyboardBox, &QCheckBox::toggled, this, [this](bool checked) { setKeyboardShown(checked); });
     optRow->addWidget(bindings);
@@ -1561,6 +1655,10 @@ void ControllersWindow::pollCapture()
 void ControllersWindow::pollSlow()
 {
     syncControls();
+    if (m_keyboard->reload()) {         /* another machine, another keyboard */
+        layout()->activate();
+        adjustSize();
+    }
     const unsigned gen = apple2session_gamepad_generation(m_session);
     if (gen != m_padGen || apple2session_controller_mode(m_session) != m_padMode) {
         m_padGen = gen;

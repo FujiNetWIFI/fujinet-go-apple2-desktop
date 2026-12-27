@@ -23,7 +23,8 @@
  * mode when Follow screen is off), always 560x192 before zoom: 40-column
  * modes are doubled horizontally so a byte cell is 14 pixels wide and the
  * 80-column and double modes (7 pixels per byte, aux first) fit the same
- * grid. The inspector maps the SCREEN view onto the same cells.
+ * grid. Super hi-res (the IIgs) has a grid of its own, 640x200 with 4 pixels per
+ * byte: apple2vid_tab_grid(). The inspector maps the SCREEN view onto the same cells.
  *
  * UI thread only. Not thread-safe.
  *
@@ -47,6 +48,8 @@ typedef struct apple2vid_tab apple2vid_tab;
 /* The decoded picture, before zoom. */
 #define APPLE2VID_W 560
 #define APPLE2VID_H 192
+#define APPLE2VID_SHR_W 640
+#define APPLE2VID_SHR_H 200
 /* the split line of MIXED mode: lines 160-191 are text */
 #define APPLE2VID_MIXED_LINE 160
 
@@ -65,10 +68,11 @@ enum apple2vid_mode {
     APPLE2VID_M_DLORES,         /* double lo-res: aux nibble rotated one bit */
     APPLE2VID_M_HIRES,
     APPLE2VID_M_DHIRES,
+    APPLE2VID_M_SHR,            /* the IIgs's; elsewhere there is no picture of it */
     APPLE2VID_M_COUNT
 };
 const char *apple2vid_mode_name(int mode);          /* "Text 40", "Double hi-res" ... */
-const char *apple2vid_mode_key(int mode);           /* "text40" "text80" "lores" "dlores" "hires" "dhires" */
+const char *apple2vid_mode_key(int mode);           /* "text40" "text80" "lores" "dlores" "hires" "dhires" "shr" */
 
 /* Overlays: one table, bit per entry. */
 enum {
@@ -99,7 +103,7 @@ const char *apple2vid_section_key(int section);     /* "pixel", "switches", ... 
  * only apple2vid_tab_feed gives it something to show).
  * The scripted-capture variables are read once here:
  *   APPLE2_DEBUGGER_VIDEO_VIEW      screen decoded
- *   APPLE2_DEBUGGER_VIDEO_MODE      text40 text80 lores dlores hires dhires  (turns Follow off)
+ *   APPLE2_DEBUGGER_VIDEO_MODE      text40 text80 lores dlores hires dhires shr  (turns Follow off)
  *   APPLE2_DEBUGGER_VIDEO_PAGE      1 2                                      (turns Follow off)
  *   APPLE2_DEBUGGER_VIDEO_OVERLAYS  grid,mixed,beam,heat,changed | all | none
  *   APPLE2_DEBUGGER_VIDEO_ZOOM      1..4 or fit
@@ -150,7 +154,8 @@ int      apple2vid_tab_mixed(const apple2vid_tab *t);
 unsigned apple2vid_tab_refresh(apple2vid_tab *t, int force);
 
 /* For tests: use this state instead of the machine. Only the video pages are
- * read from main/aux ($0400-$0BFF and $2000-$5FFF). frame may be NULL. */
+ * read from main/aux ($0400-$0BFF and $2000-$5FFF, on the IIgs aux to $9FFF).
+ * frame may be NULL. */
 typedef struct {
     uint32_t vmode;             /* APPLE2HOST_VF_* (apple2_host.h): 80COL DHIRES HIRES 80STORE MIXED PAGE2 TEXT */
     int altcharset;
@@ -160,6 +165,10 @@ typedef struct {
     int running;                /* 0: show "not running" */
     const uint32_t *frame;      /* the displayed frame, XRGB */
     int fw, fh;
+    /* The IIgs: super hi-res is on, the $C022 colours, and the picture inside
+     * the frame's border (x, y, w, h; w 0: all of it). */
+    int is_iigs, shr, c022;
+    int rect[4];
     uint8_t main[0x10000];
     uint8_t aux[0x10000];
 } apple2vid_capture;
@@ -178,8 +187,13 @@ int             apple2vid_tab_effective_zoom(const apple2vid_tab *t);
 /* ---- the tables -------------------------------------------------------------------- */
 const char *apple2vid_tab_status(const apple2vid_tab *t);        /* two lines, '\n' between */
 
-/* SWITCHES: TEXT MIXED PAGE2 HIRES 80COL 80STORE ALTCHARSET DHIRES(AN3), in that order */
+/* The decoded grid the pixels below count in: 560x192, or 640x200. */
+void apple2vid_tab_grid(const apple2vid_tab *t, int *w, int *h);
+
+/* SWITCHES: TEXT MIXED PAGE2 HIRES 80COL 80STORE ALTCHARSET DHIRES(AN3), in that
+ * order; on the IIgs a ninth, SUPERHIRES. */
 #define APPLE2VID_SW_COUNT 8
+#define APPLE2VID_SW_MAX   9
 #define APPLE2VID_SW_FADE  12
 typedef struct {
     const char *name;           /* "TEXT" ... "DHIRES" */
@@ -194,7 +208,8 @@ int apple2vid_tab_switches(const apple2vid_tab *t, const apple2vid_switch **out)
 int apple2vid_tab_break_on_switch(apple2vid_tab *t, int index);
 
 /* COLOURS: the palette of the Decoded picture (16 lo-res/double colours, the
- * six hi-res colours, or black and white for text) with usage counts. */
+ * six hi-res colours, the two text colours, or for super hi-res the palette of
+ * the inspected line, counted over the lines that use it) with usage counts. */
 typedef struct {
     const char *name;
     uint32_t rgb;               /* 0xFFRRGGBB */
@@ -215,15 +230,15 @@ int  apple2vid_tab_text(apple2vid_tab *t, int section, char *dst, int dstsz);
 typedef struct {
     int valid;
     int x, y;                   /* picture pixel BEFORE zoom, in the view shown (Screen: frame pixels) */
-    int dx, dy;                 /* the same spot in the 560x192 decoded grid */
+    int dx, dy;                 /* the same spot in the decoded grid */
     int mode;                   /* enum apple2vid_mode of the cell */
     int page;                   /* 1 or 2 */
     int text_cell;              /* the cell is text (text modes, or the text lines of MIXED) */
     int col, row;               /* cell column (0..39 or 0..79) and text row / lo-res row 0..23; hi-res: byte column, scanline */
-    int main_addr;              /* -1 when none */
+    int main_addr;              /* -1 when none (super hi-res is all aux: bank $E1) */
     int aux_addr;               /* -1 when the mode uses no aux memory */
     int main_val, aux_val;      /* -1 when absent */
-    int rx, ry, rw, rh;         /* the cell's rectangle in the 560x192 grid (the mark) */
+    int rx, ry, rw, rh;         /* the cell's rectangle in the decoded grid (the mark) */
     int pal;                    /* index into apple2vid_tab_palette(), or -1 */
     uint32_t rgb;               /* the colour under the pixel, 0xFFRRGGBB */
     char text[640];             /* ready-made inspector text */
@@ -235,12 +250,16 @@ int  apple2vid_tab_hover(apple2vid_tab *t, int x, int y);
 void apple2vid_tab_pin(apple2vid_tab *t, int x, int y);      /* a click; the same spot unpins */
 void apple2vid_tab_unpin(apple2vid_tab *t);
 /* the pinned pixel if any, else the hovered one, else NULL */
+/* A pixel's main or aux address as the CPU sees it: the address itself, or on
+ * the IIgs the one in bank $E0 or $E1, which is what the screen shows. */
+uint32_t apple2vid_tab_address(const apple2vid_tab *t, int aux, int addr);
 const apple2vid_pixel *apple2vid_tab_pixel(const apple2vid_tab *t);
 /* rectangles x,y,w,h in ZOOMED picture pixels for the marks drawn over the
  * picture; bit0 of the result: hover valid, bit1: pin valid */
 int  apple2vid_tab_marks(const apple2vid_tab *t, int hover[4], int pin[4]);
 /* Write breakpoints on the inspected pixel's byte: its main address, and its
- * aux address when the mode uses aux. The first id, or -1 (nothing inspected,
+ * aux address when the mode uses aux; on the IIgs in the fast bank (shadowed)
+ * and in the slow one. The first id, or -1 (nothing inspected,
  * no engine, or a breakpoint failed). */
 int  apple2vid_tab_break_on_pixel(apple2vid_tab *t);
 /* the palette index the inspected pixel uses, or -1 */

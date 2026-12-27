@@ -7,6 +7,7 @@ the first public build, as the family convention requires.
 |---|---|---|---|
 | This application | `FujiNetWIFI/fujinet-go-apple2-desktop` | GPL-3.0-or-later | the repository itself |
 | AppleWin (emulator core) | `FujiNetWIFI/AppleWin`, branch `linux` | GPL-2.0-or-later | pinned submodule `third_party/applewin`, staged into `core/applewin-generated` and compiled as a subdirectory |
+| KEGS 1.38 (Apple IIgs core) | Kent Dickey, from `digarok/gsplus`, `upstream/kegs` | GPL-3.0 | pinned submodule `third_party/gsplus`; only `upstream/kegs/src` is staged into `core/kegs-generated` and compiled |
 | FujiNet firmware | `FujiNetWIFI/fujinet-firmware` | GPL-3.0-or-later | pinned submodule `third_party/fujinet-firmware`, built as a shared library and `dlopen`'d |
 | libyaml | vendored in AppleWin | MIT | compiled from the staged tree |
 | minizip | vendored in AppleWin | zlib | compiled from the staged tree |
@@ -24,7 +25,8 @@ is permitted in the "or later" direction, so the combined work is effectively
 The Apple II monitor, Applesoft, and Disk ][ ROMs are Apple copyrighted
 firmware and are not freely licensed. AppleWin's `apple2roms` resource
 target compiles them into the binary (`xxd -i`), which is what lets the
-machine boot out of the box.
+machine boot out of the box. The Apple IIgs ROM 01 (`core/iigs/roms`) is
+Apple's too and is embedded the same way; no ROM 03 is included.
 
 This is controlled by the `WITH_APPLE_ROMS` CMake option:
 
@@ -75,6 +77,8 @@ firmware and also the third-party card ROMs (Mockingboard, Mouse,
 ThunderClock, …) whose redistribution terms have not been established
 either, so an `OFF` build stays conservative even where the shipped `ON`
 default no longer is.
+
+The Apple IIgs ROM is simply not compiled in, and the check below covers it.
 
 The one firmware image kept embedded regardless of the option is
 **`spoverslip.bin`**, the SmartPort-over-SLIP card from the FujiNetWIFI
@@ -159,3 +163,10 @@ genuine fixes and gaps, not local preferences, and should be sent to
 The remainder are build-integration edits (building as a subdirectory,
 resolving zlib/Boost our way, skipping libslirp/libpcap) with no behavioural
 effect.
+
+## Patches carried against KEGS
+
+`tools/iigs/patch-staged-kegs.py` turns the program into a library: no window,
+no configuration file, the ROM from memory, the slot 7 SmartPort calls handed to
+`core/iigs/iigs_smartport.c`, and hooks for the debugger. The GSplus fork's own
+changes are not used.

@@ -562,8 +562,8 @@ static NSTextField *monoLabel(CGFloat width)
         return;
     }
     NSMutableString *s = [NSMutableString stringWithString:@"Break on writes to"];
-    if (mainAddr >= 0) [s appendFormat:@" $%04X", mainAddr & 0xFFFF];
-    if (auxAddr >= 0) [s appendFormat:@"%@ aux $%04X", mainAddr >= 0 ? @" and" : @"", auxAddr & 0xFFFF];
+    if (mainAddr >= 0) [s appendFormat:@" $%04X", apple2vid_tab_address(_tab, 0, mainAddr)];
+    if (auxAddr >= 0) [s appendFormat:@"%@ aux $%04X", mainAddr >= 0 ? @" and" : @"", apple2vid_tab_address(_tab, 1, auxAddr)];
     [s appendString:@" (see Breakpoints)"];
     _note.stringValue = s;
 }
@@ -586,16 +586,17 @@ static NSTextField *monoLabel(CGFloat width)
     int bank, addr;
     if (p->main_addr >= 0) {
         bank = APPLE2_BANK_MAIN;
-        addr = p->main_addr;
+        addr = (int)apple2vid_tab_address(_tab, 0, p->main_addr);
     } else if (p->aux_addr >= 0) {
         bank = APPLE2_BANK_AUX;
-        addr = p->aux_addr;
+        addr = (int)apple2vid_tab_address(_tab, 1, p->aux_addr);
     } else {
         _note.stringValue = @"That pixel has no memory address";
         return;
     }
     _note.stringValue = @"";
-    if (_showInMemory) _showInMemory(bank, addr & 0xFFFF);
+    if (addr > 0xFFFF) bank = APPLE2_BANK_CURRENT;      /* the IIgs's screen banks have addresses of their own */
+    if (_showInMemory) _showInMemory(bank, addr);
 }
 
 - (void)onSwitchBreak:(id)sender

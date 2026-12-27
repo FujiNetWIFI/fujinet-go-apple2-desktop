@@ -86,6 +86,7 @@ static HANDLE g_thread;
 static volatile LONG g_running;
 static volatile LONG g_width, g_height;       /* the client, from WM_SIZE */
 static volatile LONG g_aspect, g_smooth;   /* aspect: 0 TV 4:3, 1 square, 2 integer */
+static volatile LONG g_shown_w, g_shown_h;  /* the newest frame's size */
 static display_mode g_mode;
 static int g_warp;
 
@@ -375,6 +376,8 @@ static HRESULT d3d_draw(int fbw, int lines)
 {
     static const float black[4] = { 0, 0, 0, 1 };
     const RECT pic = picture_rect(g_bb_w, g_bb_h, fbw, lines);
+    InterlockedExchange(&g_shown_w, fbw);
+    InterlockedExchange(&g_shown_h, lines);
     D3D11_VIEWPORT vp;
     D3D11_MAPPED_SUBRESOURCE m;
 
@@ -519,6 +522,8 @@ static void gdi_loop(void)
             memcpy(g_gdi_fb, fb, (size_t)h * w * sizeof *fb);
             g_gdi_w = w;
             g_gdi_h = h;
+            InterlockedExchange(&g_shown_w, w);
+            InterlockedExchange(&g_shown_h, h);
             LeaveCriticalSection(&g_gdi_lock);
             if (IsWindowVisible(g_hwnd)) {
                 RECT c, pic;
@@ -606,6 +611,11 @@ static LRESULT CALLBACK display_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+RECT apple2_display_shown_rect(void)
+{
+    return picture_rect((int)g_width, (int)g_height, (int)g_shown_w, (int)g_shown_h);
 }
 
 const char *apple2_display_renderer(void)

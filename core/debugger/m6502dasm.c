@@ -136,7 +136,7 @@ int apple2dasm_decode(uint16_t addr, const uint8_t *bytes,
     memset(out, 0, sizeof(*out));
     out->addr = addr;
     out->len = (uint8_t)len;
-    for (i = 0; i < len; i++)
+    for (i = 0; i < len && i < 3; i++)
         out->bytes[i] = bytes[i];
     out->flags = flags_for(opcode, op);
     out->imm = op->mode == IMM;

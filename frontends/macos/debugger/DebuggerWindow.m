@@ -1,5 +1,5 @@
 /*
- * Debugger window (AppKit) over this app's 6502 debugger engine, via
+ * Debugger window (AppKit) over this app's debugger engine, via
  * core/include/apple2debug.h and apple2memtools.h. Mirrors the Astrocade,
  * ADAM, SMS and MSX siblings' macOS debuggers (and the GTK, Qt and Win32
  * debuggers), tab for tab: Console, Disassembly, Memory, Breakpoints, Watches,
@@ -71,8 +71,8 @@
 
 #define DISASM_WINDOW 48
 #define MAX_BPS 64
-#define NUM_REGS 6             /* PC SP A X Y P */
-#define NUM_FLAGS 8            /* N V - B D I Z C */
+#define NUM_REGS APPLE2DEBUG_REGS_MAX      /* the most; the machine says which it has */
+#define NUM_FLAGS APPLE2DEBUG_FLAGS_MAX
 #define MEM_ROWS 32            /* the hex dump: 16 bytes a row */
 #define MEM_BYTES (MEM_ROWS * 16)
 #define TRACE_MAX 512          /* FujiNet packets shown */
@@ -193,8 +193,9 @@ static NSColor *breakpointRed(void)
     NSMutableArray<NSString *> *_history;
     NSInteger _historyPos;
 
-    NSTextField *_reg[NUM_REGS];
+    NSTextField *_reg[NUM_REGS], *_regLabel[NUM_REGS];
     NSButton *_flag[NUM_FLAGS];
+    int _regId[NUM_REGS], _flagId[NUM_FLAGS], _regDigits;
     NSTextField *_beam;
     NSTextView *_mem;
     NSTextField *_memGoto, *_memWrite, *_memTitle;
@@ -228,8 +229,8 @@ static NSColor *breakpointRed(void)
     NSButton *_followPc;
     NSTextField *_jump;
     DasmTextView *_disasm;
-    uint16_t _disasmAddr;
-    uint16_t _lineAddr[DISASM_WINDOW];
+    uint32_t _disasmAddr;
+    uint32_t _lineAddr[DISASM_WINDOW];
     int _lineCount;
     int _selected;              /* the selected line's address, or -1 */
 
@@ -359,13 +360,17 @@ static BOOL parseNum(NSString *text, long *out)
     return NO;
 }
 
-/* An address: the above, within $0000-$FFFF. -1 when it is not one. */
+/* Hex digits of an address on this machine, and its highest one. */
+- (int)digits { return apple2debug_addr_digits(_dbg); }
+- (int)maxAddr { return (int)apple2debug_addr_mask(_dbg); }
+
+/* An address: the above, in the machine's range. -1 when it is not one. */
 - (int)resolveAddr:(NSString *)text why:(NSString **)why
 {
     long v;
     if (![self evaluate:text into:&v why:why]) return -1;
-    if (v < 0 || v > 0xFFFF) {
-        if (why) *why = @"out of range ($0000-$FFFF)";
+    if (v < 0 || v > [self maxAddr]) {
+        if (why) *why = [NSString stringWithFormat:@"out of range (0-$%X)", (unsigned)[self maxAddr]];
         return -1;
     }
     return (int)v;
@@ -585,13 +590,13 @@ static void fill(NSStackView *stack, NSView *view)
         const char *gotoText = getenv("APPLE2_MEM_GOTO");
         const char *history = getenv("APPLE2_HISTORY");
         const char *popOut = getenv("APPLE2_POPOUT");
-        uint16_t lo, hi;
+        uint32_t lo, hi;
         if (watch && *watch) apple2watch_add(watch);
         if (watchBreak && *watchBreak && apple2sym_parse_range(_dbg, watchBreak, &lo, &hi))
             [self breakOnChangeLo:lo hi:hi];
         int gotoBank = APPLE2_BANK_CURRENT;
         if (gotoText && *gotoText && apple2sym_parse_range_bank(_dbg, gotoText, &gotoBank, &lo, &hi))
-            [self showMemBank:gotoBank lo:lo hi:hi];
+            [self showMemBank:gotoBank lo:(int)lo hi:(int)hi];
         if (history && *history) apple2debug_trace_enable(_dbg, 1);
         /* a decoded video page to land on (0..5: text 1, text 2, lo-res 1, lo-res 2, hi-res 1, hi-res 2) */
         const char *view = getenv("APPLE2_DEBUGGER_VIEW");
@@ -777,23 +782,20 @@ static void fill(NSStackView *stack, NSView *view)
 /* The registers, flags and beam, under the tabs on every one of them. */
 - (NSView *)buildRegStrip
 {
-    static NSString *const names[NUM_REGS] = { @"PC", @"SP", @"A", @"X", @"Y", @"P" };
+    /* named, sized and hidden by layoutRegs */
     NSMutableArray *row1 = [NSMutableArray array];
     for (int i = 0; i < NUM_REGS; i++) {
-        /* PC and SP are 16-bit (SP as $0100-$01FF), the rest 8-bit */
-        const CGFloat width = i < 2 ? 52 : 36;
-        [row1 addObject:[self label:names[i]]];
-        _reg[i] = [self field:@"" width:width action:@selector(applyRegister:)];
+        _regLabel[i] = [self label:@""];
+        [row1 addObject:_regLabel[i]];
+        _reg[i] = [self field:@"" width:52 action:@selector(applyRegister:)];
         _reg[i].tag = i;
         _reg[i].toolTip = @"Edit while the machine is stopped (hex, $hex, a label or an expression), then Enter";
         [row1 addObject:_reg[i]];
     }
-    static NSString *const fnames[NUM_FLAGS] = { @"N", @"V", @"-", @"B", @"D", @"I", @"Z", @"C" };
     NSMutableArray *flags = [NSMutableArray arrayWithObject:[self label:@"Flags"]];
     for (int i = 0; i < NUM_FLAGS; i++) {
-        _flag[i] = [NSButton checkboxWithTitle:fnames[i] target:self action:@selector(flagClicked:)];
+        _flag[i] = [NSButton checkboxWithTitle:@"" target:self action:@selector(flagClicked:)];
         _flag[i].tag = i;
-        if (i == 2) _flag[i].enabled = NO;      /* bit 5 is unused */
         [flags addObject:_flag[i]];
     }
     [row1 addObjectsFromArray:flags];
@@ -879,7 +881,7 @@ static void fill(NSStackView *stack, NSView *view)
         if (!s || rows == 0) return;
         s->_followPc.state = NSControlStateValueOff;
         s->_scrolledAway = YES;
-        s->_disasmAddr = (uint16_t)apple2debug_row_address(s->_dbg, s->_disasmAddr, rows);
+        s->_disasmAddr = (uint32_t)apple2debug_row_address(s->_dbg, s->_disasmAddr, rows);
         [s refreshDisasm];
     };
     scroll.documentView = _disasm;
@@ -900,6 +902,7 @@ static void fill(NSStackView *stack, NSView *view)
         DebuggerWindow *s = weakSelf;
         if (!s) return;
         [s showTab:TAB_MEMORY];
+        if (bank == APPLE2_BANK_CURRENT) [s selectMemBank:bank];
         [s showMemBank:bank lo:addr hi:addr];
     };
     return _videoTab.view;
@@ -1224,11 +1227,11 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
         return;
     }
     const unsigned g = apple2debug_generation(_dbg);
-    apple2debug_run_to(_dbg, (uint16_t)_selected);
+    apple2debug_run_to(_dbg, (uint32_t)_selected);
     [self moved:g];
 }
 
-- (void)toggleBreakpointAt:(uint16_t)addr
+- (void)toggleBreakpointAt:(uint32_t)addr
 {
     apple2debug_breakpoint_toggle(_dbg, addr);
     [self refreshDisasm];
@@ -1242,7 +1245,7 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
         [self message:@"Select a line in the Disassembly to toggle its breakpoint" console:NO];
         return;
     }
-    [self toggleBreakpointAt:(uint16_t)_selected];
+    [self toggleBreakpointAt:(uint32_t)_selected];
     if ([self tabVisible:TAB_BREAKS]) [self refreshBps];
 }
 
@@ -1344,9 +1347,6 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
 
 - (void)applyRegister:(NSTextField *)sender
 {
-    static const int regIds[NUM_REGS] = {
-        APPLE2_REG_PC, APPLE2_REG_SP, APPLE2_REG_A, APPLE2_REG_X, APPLE2_REG_Y, APPLE2_REG_P
-    };
     long v;
     NSString *why = nil;
     [_window makeFirstResponder:nil];       /* leave the field, so the refresh may rewrite it */
@@ -1355,9 +1355,9 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
     } else if (sender.tag < 0 || sender.tag >= NUM_REGS) {
         /* not one of ours */
     } else if ([self evaluate:sender.stringValue into:&v why:&why]) {
-        /* SP is shown as $0100-$01FF; a bare stack offset means that page */
-        if (sender.tag == 1 && v >= 0 && v <= 0xFF) v |= 0x100;
-        apple2debug_cpu_set(_dbg, regIds[sender.tag], (int)v);
+        /* a 6502's SP is shown as $0100-$01FF; a bare stack offset means that page */
+        if (_regId[sender.tag] == APPLE2_REG_SP && [self digits] == 4 && v >= 0 && v <= 0xFF) v |= 0x100;
+        apple2debug_cpu_set(_dbg, _regId[sender.tag], (int)v);
     } else {
         [self message:[NSString stringWithFormat:@"Register: %@", why] console:NO];
     }
@@ -1367,12 +1367,8 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
 
 - (void)flagClicked:(NSButton *)sender
 {
-    /* N V - B D I Z C: bit 5 has no flag to set */
-    static const int flagRegs[NUM_FLAGS] = {
-        APPLE2_FLAG_N, APPLE2_FLAG_V, -1, APPLE2_FLAG_B, APPLE2_FLAG_D, APPLE2_FLAG_I, APPLE2_FLAG_Z, APPLE2_FLAG_C
-    };
-    if (sender.tag >= 0 && sender.tag < NUM_FLAGS && flagRegs[sender.tag] >= 0 && apple2debug_is_stopped(_dbg)) {
-        apple2debug_cpu_set(_dbg, flagRegs[sender.tag], sender.state == NSControlStateValueOn ? 1 : 0);
+    if (sender.tag >= 0 && sender.tag < NUM_FLAGS && apple2debug_is_stopped(_dbg)) {
+        apple2debug_cpu_set(_dbg, _flagId[sender.tag], sender.state == NSControlStateValueOn ? 1 : 0);
     } else {
         [self message:@"Stop the machine (F5) to edit flags" console:NO];
     }
@@ -1401,11 +1397,11 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
         return NO;
     }
     if (bank != _memBank) {
-        uint16_t lo = 0, hi = 0xFFFF;
+        uint32_t lo = 0, hi = 0;
         _memBank = bank;
         _memHl = NO;        /* the highlight was an address of the other bank */
         if (apple2debug_bank_range(_dbg, bank, &lo, &hi) && (_memBase + MEM_BYTES - 1 < (int)lo || _memBase > (int)hi))
-            _memBase = lo & ~0xF;
+            _memBase = (int)lo & ~0xF;
     }
     if ((int)_memBankPick.indexOfSelectedItem != bank) [_memBankPick selectItemAtIndex:bank];
     return YES;
@@ -1429,14 +1425,14 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
 - (void)gotoMem:(id)sender
 {
     (void)sender;
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     int bank = APPLE2_BANK_CURRENT;
     if (!apple2sym_parse_range_bank(_dbg, _memGoto.stringValue.UTF8String, &bank, &lo, &hi)) {
         [self message:[NSString stringWithFormat:@"Go to %@: not an address, label or range", _memGoto.stringValue]
               console:NO];
         return;
     }
-    [self showMemBank:bank lo:lo hi:hi];
+    [self showMemBank:bank lo:(int)lo hi:(int)hi];
 }
 
 - (void)memPrev:(id)sender { (void)sender; _memBase -= MEM_BYTES; [self refreshMem]; }
@@ -1458,12 +1454,12 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
     }
     for (NSUInteger i = 1; i < tok.count; i++) {
         long v;
-        if (![self evaluate:tok[i] into:&v why:&why] || v < 0 || v > 0xFF || a + (int)i - 1 > 0xFFFF) {
+        if (![self evaluate:tok[i] into:&v why:&why] || v < 0 || v > 0xFF || a + (int)i - 1 > [self maxAddr]) {
             [self message:[NSString stringWithFormat:@"Not a byte: %@", tok[i]] console:NO];
             return;
         }
-        if (_memBank == APPLE2_BANK_CURRENT) apple2debug_write(_dbg, (uint16_t)(a + (int)i - 1), (uint8_t)v);
-        else apple2debug_write_bank(_dbg, _memBank, (uint16_t)(a + (int)i - 1), (uint8_t)v);
+        if (_memBank == APPLE2_BANK_CURRENT) apple2debug_write(_dbg, (uint32_t)(a + (int)i - 1), (uint8_t)v);
+        else apple2debug_write_bank(_dbg, _memBank, (uint32_t)(a + (int)i - 1), (uint8_t)v);
     }
     _memWrite.stringValue = @"";
     if (a < _memBase || a >= _memBase + MEM_BYTES) [self showMemLo:a hi:a];
@@ -1487,7 +1483,7 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
         return;
     }
     _followPc.state = NSControlStateValueOff;
-    _disasmAddr = (uint16_t)addr;
+    _disasmAddr = (uint32_t)addr;
     _selected = addr;
     [self refreshDisasm];
 }
@@ -1517,7 +1513,7 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
     }
     char err[256];
     err[0] = '\0';
-    const int bpId = apple2debug_breakpoint_add(_dbg, type, (uint16_t)start, (uint16_t)end,
+    const int bpId = apple2debug_breakpoint_add(_dbg, type, (uint32_t)start, (uint32_t)end,
                                                _bpCond.stringValue.UTF8String, err, (int)sizeof err);
     if (bpId < 0) {
         NSString *e = cstr(err);
@@ -1573,7 +1569,7 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
 }
 
 /* A Write breakpoint over lo..hi that fires when the value changes. */
-- (void)breakOnChangeLo:(uint16_t)lo hi:(uint16_t)hi
+- (void)breakOnChangeLo:(uint32_t)lo hi:(uint32_t)hi
 {
     char err[256];
     err[0] = '\0';
@@ -1598,19 +1594,19 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
 
 - (void)wtMemory:(NSButton *)sender
 {
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     int bank = APPLE2_BANK_CURRENT;
     if (!apple2watch_range_bank(_dbg, (int)sender.tag, &bank, &lo, &hi)) {
         [self message:@"That watch does not resolve" console:NO];
         return;
     }
     [self showTab:TAB_MEMORY];
-    [self showMemBank:bank lo:lo hi:hi];
+    [self showMemBank:bank lo:(int)lo hi:(int)hi];
 }
 
 - (void)wtBreak:(NSButton *)sender
 {
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     if (!apple2watch_range(_dbg, (int)sender.tag, &lo, &hi)) {
         [self message:@"That watch does not resolve" console:NO];
         return;
@@ -1622,56 +1618,6 @@ static NSTextField *bpCell(NSString *text, CGFloat width, BOOL bold)
 {
     apple2watch_remove((int)sender.tag);
     [self refreshWatches];
-}
-
-/* The last match of the pattern in lo..hi of a bank: 1 and *last, 0 for none, -1 while running. */
-static int lastHitInBank(apple2debug *d, int bank, const uint8_t *pat, int n, uint8_t mask, int flags,
-                         unsigned lo, unsigned hi, uint16_t *last)
-{
-    uint16_t hit[256];
-    int have = 0;
-    unsigned at = lo;
-    while (at <= hi) {
-        const int r = apple2debug_search_bank(d, bank, pat, n, mask, flags, (uint16_t)at, (uint16_t)hi, hit, 256);
-        if (r < 0) return -1;
-        if (r == 0 || r > 256) break;
-        have = 1;
-        *last = hit[r - 1];
-        if (r < 256 || hit[r - 1] >= hi) break;
-        at = (unsigned)hit[r - 1] + 1;
-    }
-    return have;
-}
-
-/* apple2debug_search_next over a bank: the next match after `from` (before it
- * if backward), wrapping once. 1 and *found, 0 for none, -1 while running. */
-static int searchBankNext(apple2debug *d, int bank, const uint8_t *pat, int n, uint8_t mask, int flags,
-                          uint16_t from, BOOL backward, uint16_t *found)
-{
-    uint16_t hit[1];
-    for (int pass = 0; pass < 2; pass++) {
-        if (!backward) {
-            const unsigned lo = pass == 0 ? (unsigned)from + 1 : 0u, hi = pass == 0 ? 0xFFFFu : (unsigned)from;
-            if (lo > hi) continue;
-            const int r = apple2debug_search_bank(d, bank, pat, n, mask, flags, (uint16_t)lo, (uint16_t)hi, hit, 1);
-            if (r < 0) return -1;
-            if (r > 0) {
-                *found = hit[0];
-                return 1;
-            }
-        } else {
-            if (pass == 0 && from == 0) continue;
-            const unsigned lo = pass == 0 ? 0u : (unsigned)from, hi = pass == 0 ? (unsigned)from - 1u : 0xFFFFu;
-            uint16_t last = 0;
-            const int r = lastHitInBank(d, bank, pat, n, mask, flags, lo, hi, &last);
-            if (r < 0) return -1;
-            if (r > 0) {
-                *found = last;
-                return 1;
-            }
-        }
-    }
-    return 0;
 }
 
 - (void)searchBackward:(BOOL)backward
@@ -1687,15 +1633,14 @@ static int searchBankNext(apple2debug *d, int bank, const uint8_t *pat, int n, u
         _srchNote.stringValue = @"Stop the machine first.";
         return;
     }
-    const uint16_t from = _memHl ? (backward ? (uint16_t)_memHlLo : (uint16_t)(_memHlLo + 1)) : (uint16_t)_memBase;
-    uint16_t found = 0;
+    /* a search forward starts just past `from` */
+    const uint32_t from = (uint32_t)(_memHl ? _memHlLo : backward ? _memBase : _memBase - 1) & (uint32_t)[self maxAddr];
+    uint32_t found = 0;
     if (!apple2debug_bank_valid(_dbg, _memBank)) {
         _srchNote.stringValue = @"That bank is not present.";
         return;
     }
-    const int r = _memBank == APPLE2_BANK_CURRENT
-        ? apple2debug_search_next(_dbg, pat, n, mask, flags, from, backward ? 1 : 0, &found)
-        : searchBankNext(_dbg, _memBank, pat, n, mask, flags, from, backward, &found);
+    const int r = apple2debug_search_next_bank(_dbg, _memBank, pat, n, mask, flags, from, backward ? 1 : 0, &found);
     if (r < 0) {
         _srchNote.stringValue = @"Stop the machine first.";
     } else if (r == 0) {
@@ -1704,7 +1649,7 @@ static int searchBankNext(apple2debug *d, int bank, const uint8_t *pat, int n, u
         _srchNote.stringValue = _memBank == APPLE2_BANK_CURRENT
             ? [NSString stringWithFormat:@"Found at $%04X", found]
             : [NSString stringWithFormat:@"Found at $%04X in %@", found, cstr(apple2debug_bank_name(_memBank))];
-        [self showMemLo:found hi:found + n - 1];
+        [self showMemLo:(int)found hi:(int)found + n - 1];
     }
 }
 
@@ -1872,9 +1817,9 @@ static int searchBankNext(apple2debug *d, int bank, const uint8_t *pat, int n, u
         /* "stopped" says nothing the word does not; a reason does */
         if (why.length && ![why isEqualToString:@"stopped"]) [text appendFormat:@": %@", why];
         if (addr >= 0) {
-            uint16_t off = 0;
-            const char *sym = apple2debug_symbol_at(_dbg, (uint16_t)addr, &off);
-            [text appendFormat:@"   PC $%04X", addr & 0xFFFF];
+            uint32_t off = 0;
+            const char *sym = apple2debug_symbol_at(_dbg, (uint32_t)addr, &off);
+            [text appendFormat:@"   PC $%0*X", [self digits], (unsigned)addr];
             if (sym && off < 0x100) [text appendFormat:@"  %@%@", cstr(sym), off ? [NSString stringWithFormat:@"+%X", off] : @""];
         }
     }
@@ -1887,31 +1832,49 @@ static int searchBankNext(apple2debug *d, int bank, const uint8_t *pat, int n, u
 {
     apple2debug_cpu c;
     apple2debug_cpu_get(_dbg, &c);
-    const int vals[NUM_REGS] = { c.pc, c.sp, c.a, c.x, c.y, c.p };
-    for (int i = 0; i < NUM_REGS; i++)
+    apple2debug_regval r[NUM_REGS], f[NUM_FLAGS];
+    const int nr = apple2debug_registers(_dbg, r), nf = apple2debug_flags(_dbg, f);
+    if (_regDigits != [self digits]) {      /* another CPU: other registers */
+        _regDigits = [self digits];
+        for (int i = 0; i < NUM_REGS; i++) {
+            _reg[i].hidden = _regLabel[i].hidden = i >= nr;
+            if (i >= nr) continue;
+            _regId[i] = r[i].reg;
+            _regLabel[i].stringValue = cstr(r[i].name);
+            for (NSLayoutConstraint *c in _reg[i].constraints)
+                if (c.firstAttribute == NSLayoutAttributeWidth && c.firstItem == _reg[i])
+                    c.constant = 20 + 8 * r[i].digits;
+        }
+        for (int i = 0; i < NUM_FLAGS; i++) {
+            _flag[i].hidden = i >= nf;
+            if (i >= nf) continue;
+            _flagId[i] = f[i].reg;
+            _flag[i].title = cstr(f[i].name);
+        }
+    }
+    for (int i = 0; i < nr; i++)
         if (!_reg[i].currentEditor)         /* never over a field being edited */
-            _reg[i].stringValue = [NSString stringWithFormat:(i < 2 ? @"%04X" : @"%02X"), vals[i] & (i < 2 ? 0xFFFF : 0xFF)];
-    /* N V - B D I Z C: bit 5 is always set, shown ticked and greyed */
-    const int flags[NUM_FLAGS] = { c.nf, c.vf, 1, c.bf, c.df, c.if_, c.zf, c.cf };
-    for (int i = 0; i < NUM_FLAGS; i++) _flag[i].state = flags[i] ? NSControlStateValueOn : NSControlStateValueOff;
+            _reg[i].stringValue = [NSString stringWithFormat:@"%0*X", r[i].digits, (unsigned)r[i].value];
+    for (int i = 0; i < nf; i++) _flag[i].state = f[i].value ? NSControlStateValueOn : NSControlStateValueOff;
     _beam.stringValue = [NSString stringWithFormat:@"%@   line %d   horz %d   frame %u   cycles %llu%@",
-                         c.is_65c02 ? @"65C02" : @"6502", c.line, c.horz, c.frame, (unsigned long long)c.cycles,
+                         c.is_65816 ? @"65816" : c.is_65c02 ? @"65C02" : @"6502", c.line, c.horz, c.frame, (unsigned long long)c.cycles,
                          c.jammed ? @"   JAMMED" : @""];
 }
 
 - (void)refreshMem
 {
     uint8_t data[MEM_BYTES];
-    if (_memBase > 0x10000 - MEM_BYTES) _memBase = 0x10000 - MEM_BYTES;
+    const int dg = [self digits], last = [self maxAddr] + 1 - MEM_BYTES;
+    if (_memBase > last) _memBase = last;
     if (_memBase < 0) _memBase = 0;
     memset(data, 0, sizeof data);
     if (_memBank == APPLE2_BANK_CURRENT) {
-        apple2debug_read(_dbg, (uint16_t)_memBase, data, MEM_BYTES);
+        apple2debug_read(_dbg, (uint32_t)_memBase, data, MEM_BYTES);
         _memTitle.stringValue = @"Memory (as the CPU sees it, no soft switches touched)";
     } else {
-        uint16_t lo = 0, hi = 0;
+        uint32_t lo = 0, hi = 0;
         const int present = apple2debug_bank_range(_dbg, _memBank, &lo, &hi);
-        apple2debug_read_bank(_dbg, _memBank, (uint16_t)_memBase, data, MEM_BYTES);
+        apple2debug_read_bank(_dbg, _memBank, (uint32_t)_memBase, data, MEM_BYTES);
         _memTitle.stringValue = present
             ? [NSString stringWithFormat:@"%@ ($%04X-$%04X; outside it reads $FF), no soft switches touched",
                                          cstr(apple2debug_bank_name(_memBank)), lo, hi]
@@ -1919,11 +1882,12 @@ static int searchBankNext(apple2debug *d, int bank, const uint8_t *pat, int n, u
     }
     for (int i = 0; i < APPLE2_BANK_COUNT; i++)      /* an absent bank is greyed */
         [_memBankPick itemAtIndex:i].enabled = apple2debug_bank_valid(_dbg, i) != 0;
-    NSMutableString *text = [NSMutableString stringWithString:@"      0  1  2  3  4  5  6  7   8  9  A  B  C  D  E  F\n"];
+    NSMutableString *text = [NSMutableString stringWithFormat:@"%*s%s\n", dg + 2, "",
+                             "0  1  2  3  4  5  6  7   8  9  A  B  C  D  E  F"];
     NSMutableArray<NSValue *> *marks = [NSMutableArray array];     /* the highlighted bytes' cells */
     for (int row = 0; row < MEM_ROWS; row++) {
         const int base = _memBase + row * 16;
-        [text appendFormat:@"%04X  ", base];
+        [text appendFormat:@"%0*X  ", dg, (unsigned)base];
         for (int col = 0; col < 16; col++) {
             const int addr = base + col;
             if (col == 8) [text appendString:@" "];
@@ -1954,7 +1918,7 @@ static int searchBankNext(apple2debug *d, int bank, const uint8_t *pat, int n, u
         apple2debug_cpu c;
         apple2debug_cpu_get(_dbg, &c);
         /* the PC a third of the way down */
-        _disasmAddr = (uint16_t)apple2debug_row_address(_dbg, (uint16_t)c.pc, -(DISASM_WINDOW / 3));
+        _disasmAddr = (uint32_t)apple2debug_row_address(_dbg, (uint32_t)c.pc, -(DISASM_WINDOW / 3));
     }
     int n = apple2debug_disassemble(_dbg, _disasmAddr, lines, DISASM_WINDOW, &pcLine);
     if (n < 0) n = 0;
@@ -1970,8 +1934,8 @@ static int searchBankNext(apple2debug *d, int bank, const uint8_t *pat, int n, u
         /* a red dot for a breakpoint, a grey ring for a disabled one */
         NSString *gutter = !lines[i].has_breakpoint ? @" " : (lines[i].breakpoint_enabled ? @"●" : @"○");
         NSString *label = cstr(lines[i].label), *comment = cstr(lines[i].comment);
-        NSMutableString *line = [NSMutableString stringWithFormat:@"%@%c %04X  ", gutter,
-                                 lines[i].is_pc ? '>' : ' ', lines[i].address];
+        NSMutableString *line = [NSMutableString stringWithFormat:@"%@%c %0*X  ", gutter,
+                                 lines[i].is_pc ? '>' : ' ', [self digits], lines[i].address];
         [line appendString:padTo(cstr(lines[i].bytes), 11)];
         [line appendString:@"  "];
         labels[i] = NSMakeRange(text.length + line.length, label.length);
@@ -2136,7 +2100,7 @@ static int searchBankNext(apple2debug *d, int bank, const uint8_t *pat, int n, u
     if (nr > MAX_REGIONS) nr = MAX_REGIONS;
     NSMutableArray<NSArray<NSString *> *> *mapRows = [NSMutableArray array];
     for (int i = 0; i < nr; i++)
-        [mapRows addObject:@[[NSString stringWithFormat:@"%04X-%04X", regions[i].lo, regions[i].hi],
+        [mapRows addObject:@[[NSString stringWithFormat:@"%0*X-%0*X", [self digits], regions[i].lo, [self digits], regions[i].hi],
                              [NSString stringWithFormat:@"%c%c", regions[i].readable ? 'R' : '-',
                               regions[i].writable ? 'W' : '-'],
                              cstr(regions[i].name)]];
@@ -2163,7 +2127,7 @@ static int searchBankNext(apple2debug *d, int bank, const uint8_t *pat, int n, u
     const BOOL on = apple2debug_trace_enabled(_dbg) != 0;
     [self syncRecord:on];
 
-    uint16_t lo = 0, hi = 0xFFFF;
+    uint32_t lo = 0, hi = (uint32_t)[self maxAddr];
     int filter = APPLE2DEBUG_TRACE_ALL;
     BOOL badRange = NO;
     switch (_hFilter[idx].indexOfSelectedItem) {

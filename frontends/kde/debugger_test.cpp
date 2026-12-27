@@ -536,7 +536,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(m_tabs->currentWidget()->isVisible(), 1000);
         QList<QLineEdit *> regs;
         for (QLineEdit *e : m_win->findChildren<QLineEdit *>())
-            if (e->toolTip().startsWith(QLatin1String("Enter sets it"))) regs << e;
+            if (e->isVisible() && e->toolTip().startsWith(QLatin1String("Enter sets it"))) regs << e;
         QCOMPARE(regs.size(), 6);                   /* PC SP A X Y P */
         QTRY_COMPARE_WITH_TIMEOUT(regs[0]->text(), QStringLiteral("0300"), 2000);   /* PC */
         QCOMPARE(regs[1]->text(), QStringLiteral("01FF"));                           /* SP */
@@ -1019,7 +1019,7 @@ private slots:
         QCOMPARE(views, (QStringList{ QStringLiteral("Screen"), QStringLiteral("Decoded") }));
         QCOMPARE(modes, (QStringList{ QStringLiteral("Text 40"), QStringLiteral("Text 80"), QStringLiteral("Lo-res"),
                                       QStringLiteral("Double lo-res"), QStringLiteral("Hi-res"),
-                                      QStringLiteral("Double hi-res") }));
+                                      QStringLiteral("Double hi-res"), QStringLiteral("Super hi-res") }));
         QCOMPARE(zooms, (QStringList{ QStringLiteral("Fit"), QStringLiteral("1×"), QStringLiteral("2×"),
                                       QStringLiteral("3×"), QStringLiteral("4×") }));
         QCOMPARE(page->count(), 2);
@@ -1209,7 +1209,8 @@ private slots:
         sections->setCurrentIndex(1);
         auto *table = vw<QTableWidget>("videoSwitches");
         QVERIFY(table);
-        QCOMPARE(table->rowCount(), (int)APPLE2VID_SW_COUNT);
+        QCOMPARE(table->rowCount(), (int)APPLE2VID_SW_MAX);
+        QVERIFY(table->isRowHidden(APPLE2VID_SW_COUNT));        /* the IIgs's */
         QTRY_VERIFY_WITH_TIMEOUT(table->item(0, 0) && !table->item(0, 0)->text().isEmpty(), 2000);
         apple2vid_tab *ref = apple2vid_tab_new(m_s);
         apple2vid_tab_refresh(ref, 1);

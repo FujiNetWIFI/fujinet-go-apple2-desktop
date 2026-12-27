@@ -164,6 +164,7 @@ static RECT g_btn_rc[SB_COUNT], g_hint_rc;
 
 static HFONT g_font, g_bold, g_legend, g_tiny, g_brand, g_caption;
 static HFONT g_keybig, g_keymid, g_keysmall, g_keytiny, g_keyshift;
+static HFONT g_gsbig, g_gsword, g_gstiny;   /* the IIgs's slanted legends */
 
 static void refresh_held(void);
 static void refresh_pads(void);
@@ -180,10 +181,21 @@ static int cur_view(void)
 static void free_fonts(void)
 {
     HFONT *const slots[] = { &g_font, &g_bold, &g_legend, &g_tiny, &g_brand, &g_caption,
-                             &g_keybig, &g_keymid, &g_keysmall, &g_keytiny, &g_keyshift };
+                             &g_keybig, &g_keymid, &g_keysmall, &g_keytiny, &g_keyshift,
+                             &g_gsbig, &g_gsword, &g_gstiny };
     size_t idx;
     for (idx = 0; idx < sizeof slots / sizeof slots[0]; idx++)
         if (*slots[idx]) { DeleteObject(*slots[idx]); *slots[idx] = NULL; }
+}
+
+static HFONT slanted(int points)
+{
+    LOGFONTW desc;
+    HFONT font = apple2_make_font(g_dpi, points, FW_NORMAL, NULL);
+    if (!font || !GetObjectW(font, sizeof desc, &desc)) return font;
+    DeleteObject(font);
+    desc.lfItalic = TRUE;
+    return CreateFontIndirectW(&desc);
 }
 
 static void make_fonts(void)
@@ -200,6 +212,9 @@ static void make_fonts(void)
     g_keysmall = apple2_make_font(g_dpi, 9, FW_BOLD, NULL);
     g_keytiny = apple2_make_font(g_dpi, 7, FW_BOLD, NULL);
     g_keyshift = apple2_make_font(g_dpi, 8, FW_NORMAL, NULL);
+    g_gsbig = slanted(10);
+    g_gsword = slanted(8);
+    g_gstiny = slanted(7);
 }
 
 /* ---- text -------------------------------------------------------------------- */
@@ -706,16 +721,14 @@ static int cap_at(POINT pnt)
 {
     int idx;
     if (!g_kb_on) return -1;
-    for (idx = 0; idx < g_ncap; idx++) {
-        RECT rect;
-        cap_rect(&g_cap[idx], &rect);
-        if (PtInRect(&rect, pnt)) return idx;
-    }
-    return -1;
+    idx = apple2session_keyboard_hit(g_session, (float)((pnt.x - g_key_x) / g_key_unit),
+                                     (float)((pnt.y - g_key_y) / g_key_unit));
+    return idx < g_ncap ? idx : -1;
 }
 
 static COLORREF cap_colour(const apple2_keycap *cap)
 {
+    if (cap->kind != APPLE2_KEYCAP_BLANK && apple2session_is_iigs(g_session)) return COL_KB_CAP;
     switch (cap->kind) {
     case APPLE2_KEYCAP_CHAR:
     case APPLE2_KEYCAP_SPACE: return COL_KB_CAP;
@@ -724,10 +737,66 @@ static COLORREF cap_colour(const apple2_keycap *cap)
     }
 }
 
+/* A cap's body: a rounded rectangle, or an L when it has a notch. */
+static void cap_body(HDC hdc, const apple2_keycap *cap, double xpos, double ypos, double width, double height,
+                     COLORREF fill, COLORREF line, double linew)
+{
+    const double nwd = (double)cap->notch_w * g_key_unit, nht = (double)cap->notch_h * g_key_unit;
+    const int round = art_len(SCL(4) * 2);
+    HRGN low, high;
+    HBRUSH brush;
+    if (cap->notch_w <= 0) {
+        rrect(hdc, xpos, ypos, width, height, SCL(4), fill, line, linew);
+        return;
+    }
+    low = CreateRoundRectRgn(art_xpos(xpos), art_ypos(ypos + nht), art_xpos(xpos + width) + 1,
+                             art_ypos(ypos + height) + 1, round, round);
+    high = CreateRoundRectRgn(art_xpos(xpos + nwd), art_ypos(ypos), art_xpos(xpos + width) + 1,
+                              art_ypos(ypos + height) + 1, round, round);
+    CombineRgn(low, low, high, RGN_OR);
+    brush = CreateSolidBrush(fill);
+    FillRgn(hdc, low, brush);
+    DeleteObject(brush);
+    if (linew > 0) {
+        const int wide = art_len(linew) > 0 ? art_len(linew) : 1;
+        brush = CreateSolidBrush(line);
+        FrameRgn(hdc, low, brush, wide, wide);
+        DeleteObject(brush);
+    }
+    DeleteObject(low);
+    DeleteObject(high);
+}
+
+/* The looped square of the Command key. */
+static void command_glyph(HDC hdc, double ctrx, double ctry, double size, COLORREF ink)
+{
+    const double rad = size * 0.17, half = size * 0.16, arm = half + rad;
+    HPEN pen = CreatePen(PS_SOLID, art_len(1.2) > 0 ? art_len(1.2) : 1, ink);
+    HGDIOBJ oldp = SelectObject(hdc, pen);
+    int side, vert;
+    for (side = -1; side <= 1; side += 2) {
+        MoveToEx(hdc, art_xpos(ctrx + side * half), art_ypos(ctry - arm), NULL);
+        LineTo(hdc, art_xpos(ctrx + side * half), art_ypos(ctry + arm));
+        MoveToEx(hdc, art_xpos(ctrx - arm), art_ypos(ctry + side * half), NULL);
+        LineTo(hdc, art_xpos(ctrx + arm), art_ypos(ctry + side * half));
+        for (vert = -1; vert <= 1; vert += 2) {
+            const double cenx = ctrx + side * arm, ceny = ctry + vert * arm;
+            const POINT innerx = { art_xpos(cenx - side * rad), art_ypos(ceny) };
+            const POINT innery = { art_xpos(cenx), art_ypos(ceny - vert * rad) };
+            const int ccw = side * vert < 0;    /* arcs go anticlockwise: three quarters, the outer ones */
+            const POINT from = ccw ? innery : innerx, until = ccw ? innerx : innery;
+            Arc(hdc, art_xpos(cenx - rad), art_ypos(ceny - rad), art_xpos(cenx + rad), art_ypos(ceny + rad),
+                from.x, from.y, until.x, until.y);
+        }
+    }
+    SelectObject(hdc, oldp);
+    DeleteObject(pen);
+}
+
 /* Map mode fades the keyboard: it is not remappable. */
 static void art_keyboard(HDC hdc)
 {
-    const int dim = g_map_state != -2;
+    const int dim = g_map_state != -2, gs = apple2session_is_iigs(g_session);
     int idx;
     rrect(hdc, g_kb_rc.left, g_kb_rc.top, g_kb_rc.right - g_kb_rc.left, g_kb_rc.bottom - g_kb_rc.top, SCL(8),
           tone(COL_KB_PLATE, dim), tone(COL_KB_PLATE_E, dim), 1.0);
@@ -744,14 +813,31 @@ static void art_keyboard(HDC hdc)
         ypos = rect.top;
         width = rect.right - rect.left;
         height = rect.bottom - rect.top;
-        rrect(hdc, xpos, ypos + SCL(2), width, height - SCL(2), SCL(4), lit ? COL_ACCENT : dark, lit ? COL_ACCENT : dark, 0);
-        rrect(hdc, xpos, ypos, width, height - SCL(2), SCL(4), lit ? COL_ACCENT : col,
-              lit ? COL_ON_ACCENT : mix_color(col, RGB(0, 0, 0), 0.5), lit ? 1.5 : 1.0);
+        if (cap->kind == APPLE2_KEYCAP_BLANK) {
+            rrect(hdc, xpos, ypos, width, height, 0, col, dark, 1.0);
+            continue;
+        }
+        cap_body(hdc, cap, xpos, ypos + SCL(2), width, height - SCL(2), lit ? COL_ACCENT : dark, lit ? COL_ACCENT : dark, 0);
+        cap_body(hdc, cap, xpos, ypos, width, height - SCL(2), lit ? COL_ACCENT : col,
+                 lit ? COL_ON_ACCENT : mix_color(col, RGB(0, 0, 0), 0.5), lit ? 1.5 : 1.0);
+        if (cap->kind == APPLE2_KEYCAP_MODIFIER && cap->keysym == APPLE2_MOD_COMMAND) {
+            const COLORREF ink = lit ? COL_ON_ACCENT : tone(COL_KB_INK, dim);
+            apple_glyph(hdc, xpos + g_key_unit * 0.42, ypos + height * 0.5, g_key_unit * 0.5, 0, ink,
+                        lit ? COL_ACCENT : col);
+            command_glyph(hdc, xpos + width - g_key_unit * 0.42, ypos + height * 0.5, g_key_unit * 0.5, ink);
+        } else if (gs && cap->kind == APPLE2_KEYCAP_RESET) {
+            const COLORREF ink = lit ? COL_ON_ACCENT : tone(COL_KB_INK, dim);
+            const double tipx = xpos + g_key_unit * 0.14, tipy = ypos + height * 0.46;
+            const POINT mark[3] = { { art_xpos(tipx), art_ypos(tipy) },
+                                    { art_xpos(tipx + g_key_unit * 0.24), art_ypos(tipy - g_key_unit * 0.15) },
+                                    { art_xpos(tipx + g_key_unit * 0.24), art_ypos(tipy + g_key_unit * 0.15) } };
+            poly(hdc, mark, 3, NOFILL, ink, 1.2);
+        }
         if (cap->kind == APPLE2_KEYCAP_APPLE)
             apple_glyph(hdc, xpos + width / 2, ypos + height * 0.36, height * 0.5, cap->keysym == 1,
                         lit ? COL_ON_ACCENT : tone(COL_KB_INK, dim), lit ? COL_ACCENT : col);
         if (held & 2)   /* a latch that is on: a dot as well, so it reads when other keys are down */
-            ellipse(hdc, xpos + SCL(6), ypos + SCL(6), SCL(3), SCL(3), COL_ACCENT, COL_ACCENT, 0);
+            ellipse(hdc, gs ? xpos + width - SCL(6) : xpos + SCL(6), ypos + SCL(6), SCL(3), SCL(3), COL_ACCENT, COL_ACCENT, 0);
     }
 }
 
@@ -789,9 +875,55 @@ static void binding_label(int target, char *out, int outsz)
     if (!out[0]) snprintf(out, (size_t)outsz, "%s", "\xe2\x80\x94");
 }
 
+/* The IIgs prints its legends slanted, in lower case, at the lower left. */
+static void gs_text(HDC hdc, const apple2_keycap *cap, RECT rect)
+{
+    const int half = (int)(g_key_unit * 0.42), inset = (int)(g_key_unit * 0.12);
+    const char *space = strchr(cap->legend, ' ');
+    RECT upper, lower;
+    if (!cap->legend[0] || (cap->kind == APPLE2_KEYCAP_MODIFIER && cap->keysym == APPLE2_MOD_COMMAND)) return;
+    if ((unsigned char)cap->legend[0] >= 0xE2) {
+        SelectObject(hdc, g_keymid);
+        text_line(hdc, cap->legend, &rect, DT_CENTER);
+        return;
+    }
+    if (cap->kind == APPLE2_KEYCAP_RESET) {
+        rect.left += (int)(g_key_unit * 0.5);
+        SelectObject(hdc, g_gsword);
+        text_line(hdc, cap->legend, &rect, DT_LEFT);
+        return;
+    }
+    rect.left += inset;
+    upper = lower = rect;
+    lower.bottom = rect.bottom - inset / 2;
+    lower.top = lower.bottom - half;
+    upper.bottom = lower.top + inset / 3;
+    upper.top = upper.bottom - half;
+    if (cap->kind == APPLE2_KEYCAP_CHAR && cap->shifted) {
+        upper.left = lower.left += inset / 2;
+        SelectObject(hdc, g_gsword);
+        text_line(hdc, cap->shifted, &upper, DT_LEFT);
+        text_line(hdc, cap->legend, &lower, DT_LEFT);
+    } else if (space) {
+        char word[16];
+        snprintf(word, sizeof word, "%.*s", (int)(space - cap->legend), cap->legend);
+        SelectObject(hdc, g_gstiny);
+        text_line(hdc, word, &upper, DT_LEFT);
+        text_line(hdc, space + 1, &lower, DT_LEFT);
+    } else if (cap->legend[1]) {
+        SelectObject(hdc, g_gsword);
+        if (text_width(hdc, cap->legend) > rect.right - rect.left) SelectObject(hdc, g_gstiny);
+        text_line(hdc, cap->legend, &lower, DT_LEFT | DT_NOCLIP);
+    } else {
+        lower.left += inset / 2;
+        SelectObject(hdc, g_gsbig);
+        text_line(hdc, cap->legend, &lower, DT_LEFT | DT_NOCLIP);
+    }
+}
+
 static void text_keyboard(HDC hdc)
 {
-    const int dim = g_map_state != -2;
+    const int dim = g_map_state != -2, gs = apple2session_is_iigs(g_session);
     int idx;
     for (idx = 0; idx < g_ncap; idx++) {
         const apple2_keycap *cap = &g_cap[idx];
@@ -801,6 +933,10 @@ static void text_keyboard(HDC hdc)
         rect.bottom -= SCL(2);
         main = rect;
         SetTextColor(hdc, lit ? COL_ON_ACCENT : tone(COL_KB_INK, dim));
+        if (gs) {
+            gs_text(hdc, cap, rect);
+            continue;
+        }
         switch (cap->kind) {
         case APPLE2_KEYCAP_APPLE: {
             RECT word = rect;
@@ -1299,7 +1435,7 @@ static void layout_static(void)
     g_layout = apple2session_controls_layout(cur_view(), &g_numlayout, &g_layw, &g_layh);
     g_unit = (double)UNIT96 * g_dpi / 96.0;
     g_key_unit = (double)KEY_UNIT * g_dpi / 96.0;
-    g_cap = apple2session_keyboard_layout(&g_ncap, &g_cap_wide, &g_cap_high);
+    g_cap = apple2session_keyboard_layout(g_session, &g_ncap, &g_cap_wide, &g_cap_high);
     /* the width is the wider of the paddles and the keyboard, always, so only the height
      * changes with the mode and the Keyboard button */
     apple2session_controls_layout(APPLE2_VIEW_PADDLES, NULL, &padw, &paddh);
@@ -1454,6 +1590,12 @@ static void refresh_pads(void)
         rebuild();
         fit_client();
         set_hint(idle_hint());
+    }
+    if (apple2session_keyboard_layout(g_session, NULL, NULL, NULL) != g_cap) {   /* another machine */
+        memset(g_shown_caps, 0, sizeof g_shown_caps);
+        layout_static();
+        fit_client();
+        InvalidateRect(g_panel, NULL, FALSE);
     }
     if (memcmp(&now, &g_pads_shown, sizeof now) != 0) {
         g_pads_shown = now;

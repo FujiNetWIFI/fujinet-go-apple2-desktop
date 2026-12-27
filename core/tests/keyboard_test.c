@@ -103,7 +103,7 @@ int main(void)
     if (!s) return 1;
     apple2_keyboard_set_sink(sink);
 
-    g_caps = apple2session_keyboard_layout(&g_count, &wide, &high);
+    g_caps = apple2session_keyboard_layout(s, &g_count, &wide, &high);
     CHECK(g_caps && g_count == 63, "63 caps: the Reset cap and 62 on the keyboard");
     CHECK(wide > 16.3f && wide < 16.5f && high > 6.0f && high < 6.6f, "the main block is 15 keys wide and five rows high");
 

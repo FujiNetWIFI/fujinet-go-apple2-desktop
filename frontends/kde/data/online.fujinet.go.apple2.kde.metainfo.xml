@@ -14,7 +14,12 @@
       with USB gamepads assigned to the game port.
     </p>
     <p>
-      Emulation is provided by AppleWin, with FujiNet attached as a SmartPort
+      It can also be an Apple IIgs, from 1 MHz to unlimited speed, with up to
+      14 MB of expansion memory, super hi-res, Ensoniq sound, mouse, and its own
+      3.5-inch, 5.25-inch and hard disk drives.
+    </p>
+    <p>
+      Emulation is provided by AppleWin, and KEGS for the IIgs, with FujiNet attached as a SmartPort
       card in slot 7 -- the slot the Apple //e autostart ROM scans before the
       Disk ][, so the machine boots straight into FujiNet's CONFIG. Built-in,
       searchable Help covers all of it.
@@ -43,12 +48,26 @@
       <caption>Settings: model, slots and display</caption>
       <image>https://raw.githubusercontent.com/FujiNetWIFI/fujinet-go-apple2-desktop/v0.5.2/data/screenshots/kde/3_settings.png</image>
     </screenshot>
+    <screenshot>
+      <caption>FujiNet Golf on the emulated Apple IIgs</caption>
+      <image>https://raw.githubusercontent.com/FujiNetWIFI/fujinet-go-apple2-desktop/v0.14.0/data/screenshots/kde/4_apple_iigs.png</image>
+    </screenshot>
   </screenshots>
   <developer id="online.fujinet">
     <name>FujiNet</name>
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.14.0" date="2026-12-27">
+      <description>
+        <p>
+          The app can now be an Apple IIgs, with FujiNet in its slot 7: 1 MHz to 128 MHz or unlimited speed, up to 14 MB of expansion memory, super hi-res with or without the border, Ensoniq sound, the ADB keyboard and mouse, a saved battery RAM and clock, and its own 3.5-inch, 5.25-inch and hard disk drives. GS/OS can start from a disk FujiNet mounts. Choose Apple IIgs as the model.
+        </p>
+        <p>
+          The Controllers window shows the Apple IIgs keyboard while a IIgs runs, and the debugger handles the 65816, 24-bit addresses and super hi-res.
+        </p>
+      </description>
+    </release>
     <release version="0.13.1" date="2026-12-05">
       <description>
         <p>

@@ -38,7 +38,7 @@ enum {
 };
 
 typedef struct {
-    unsigned char hot[APPLE2VID_SW_COUNT];
+    unsigned char hot[APPLE2VID_SW_MAX];
     int nhot;
     uint64_t sig;
     int have_sig;
@@ -230,8 +230,10 @@ static void break_on_pixel(vidwin *v)
     int id = apple2vid_tab_break_on_pixel(v->tab);
     if (id >= 0 && p) {
         size_t len = (size_t)snprintf(msg, sizeof msg, "Break on writes to");
-        if (p->main_addr >= 0) len += (size_t)snprintf(msg + len, sizeof msg - len, " $%04X", p->main_addr);
-        if (p->aux_addr >= 0) len += (size_t)snprintf(msg + len, sizeof msg - len, " aux $%04X", p->aux_addr);
+        if (p->main_addr >= 0) len += (size_t)snprintf(msg + len, sizeof msg - len, " $%04X",
+                                                        apple2vid_tab_address(v->tab, 0, p->main_addr));
+        if (p->aux_addr >= 0) len += (size_t)snprintf(msg + len, sizeof msg - len, " aux $%04X",
+                                                       apple2vid_tab_address(v->tab, 1, p->aux_addr));
         snprintf(msg + len, sizeof msg - len, " (see Breakpoints)");
     } else {
         snprintf(msg, sizeof msg, "Nothing to break on: pin or hover a pixel inside the data area");
@@ -249,8 +251,12 @@ static void show_in_memory(vidwin *v)
     }
     set_note(v, "");
     if (!v->show_memory) return;
-    if (p->main_addr >= 0) v->show_memory(v->ctx, APPLE2_BANK_MAIN, (unsigned)p->main_addr, (unsigned)p->main_addr);
-    else v->show_memory(v->ctx, APPLE2_BANK_AUX, (unsigned)p->aux_addr, (unsigned)p->aux_addr);
+    {
+        const int aux = p->main_addr < 0;
+        const unsigned a = apple2vid_tab_address(v->tab, aux, aux ? p->aux_addr : p->main_addr);
+        /* the IIgs's screen banks have addresses of their own */
+        v->show_memory(v->ctx, a > 0xFFFF ? APPLE2_BANK_CURRENT : aux ? APPLE2_BANK_AUX : APPLE2_BANK_MAIN, a, a);
+    }
 }
 
 static LRESULT CALLBACK pic_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -454,7 +460,7 @@ static void fill_switches(vidwin *v)
     const apple2vid_switch *sw;
     int n = apple2vid_tab_switches(v->tab, &sw), i, sel;
     uint64_t sig = 1469598103934665603ull;
-    unsigned char hot[APPLE2VID_SW_COUNT];
+    unsigned char hot[APPLE2VID_SW_MAX];
     for (i = 0; i < n; i++) {
         int shown = sw[i].age < APPLE2VID_SW_FADE ? sw[i].age : APPLE2VID_SW_FADE;
         sig = fnv(sig, sw[i].name, strlen(sw[i].name));
@@ -469,7 +475,7 @@ static void fill_switches(vidwin *v)
     SendMessageW(v->switches, WM_SETREDRAW, FALSE, 0);
     SendMessageW(v->switches, LVM_DELETEALLITEMS, 0, 0);
     memset(hot, 0, sizeof hot);
-    for (i = 0; i < n && i < APPLE2VID_SW_COUNT; i++) {
+    for (i = 0; i < n && i < APPLE2VID_SW_MAX; i++) {
         char b[160];
         lv_cell(v->switches, i, 0, sw[i].name);
         snprintf(b, sizeof b, "%s", sw[i].on ? "on" : "off");
@@ -485,7 +491,7 @@ static void fill_switches(vidwin *v)
         hot[i] = (unsigned char)(sw[i].age < APPLE2VID_SW_FADE);
     }
     memcpy(v->sf.hot, hot, sizeof hot);
-    v->sf.nhot = n < APPLE2VID_SW_COUNT ? n : APPLE2VID_SW_COUNT;
+    v->sf.nhot = n < APPLE2VID_SW_MAX ? n : APPLE2VID_SW_MAX;
     if (sel >= 0 && sel < n) {
         LVITEMW it;
         memset(&it, 0, sizeof it);

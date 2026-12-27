@@ -63,11 +63,12 @@ static const option_row kOptionRows[] = {
     {"Slot 6",  "slot6",      apple2session_slot6_name,      "Disk II"},
     {"Slot 7",  "slot7",      apple2session_slot7_name,      "FujiNet"},
 };
+#define FIRST_SLOT_ROW 2
 #define OPTION_ROW_COUNT ((int)(sizeof(kOptionRows) / sizeof(kOptionRows[0])))
 
 #define TOAST_SECONDS 2.5
 
-@interface AppDelegate () <NSWindowDelegate, WKUIDelegate, NSTabViewDelegate>
+@interface AppDelegate () <NSWindowDelegate, NSMenuDelegate, WKUIDelegate, NSTabViewDelegate>
 @end
 
 @implementation AppDelegate {
@@ -81,6 +82,11 @@ static const option_row kOptionRows[] = {
     NSTimer *_logTimer;
     NSWindow *_settingsWindow;
     BOOL _machineDirty;
+    NSArray<NSArray<NSView *> *> *_apple2Rows;  /* the Settings rows a IIgs has no use for */
+    NSArray<NSArray<NSView *> *> *_iigsRows;    /* ... and the ones only it has */
+    NSGridView *_machineGrid;
+    NSMenu *_mediaMenu, *_disksMenu;
+    NSMenuItem *_disksItem;          /* the IIgs's own drives */
     NSTextField *_externalField;
     Apple2ControllersWindow *_controllers;
     Apple2InputPane *_inputPane;     /* the Settings window's Input tab */
@@ -103,6 +109,7 @@ static const option_row kOptionRows[] = {
 
 - (void)restartSession
 {
+    [_display setCaptured:NO];
     apple2session_stop(_session);
     apple2session_start_opts opts;
     apple2session_default_opts(_session, &opts);
@@ -150,6 +157,50 @@ static const option_row kOptionRows[] = {
     [self alert:@"Disk image imported"
            info:@"Copied to the FujiNet SD folder. Mount it from "
                 @"FujiNet ▸ Configuration."];
+}
+
+/* The IIgs's own drives and what is in them, as the Media menu opens. */
+- (void)menuNeedsUpdate:(NSMenu *)menu
+{
+    if (menu != _mediaMenu) return;
+    _disksItem.hidden = !apple2session_is_iigs(_session);
+    [_disksMenu removeAllItems];
+    for (int i = 0; i < APPLE2_IIGS_DRIVES; i++) {
+        NSString *disk = @(apple2session_iigs_disk(_session, i));
+        NSMenuItem *drive = [[NSMenuItem alloc] init];
+        drive.title = [NSString stringWithFormat:@"%s: %@", apple2session_iigs_drive_name(i),
+                       disk.length ? disk.lastPathComponent : @"empty"];
+        drive.submenu = [[NSMenu alloc] initWithTitle:drive.title];
+        NSMenuItem *insert = [self item:@"Insert…" action:@selector(insertDisk:) key:@""];
+        insert.tag = i;
+        [drive.submenu addItem:insert];
+        if (disk.length) {
+            NSMenuItem *eject = [self item:@"Eject" action:@selector(ejectDisk:) key:@""];
+            eject.tag = i;
+            [drive.submenu addItem:eject];
+        }
+        [_disksMenu addItem:drive];
+    }
+}
+
+- (void)insertDisk:(NSMenuItem *)sender
+{
+    const int drive = (int)sender.tag;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.title = @(apple2session_iigs_drive_name(drive));
+    panel.allowedContentTypes = typesForExtensions(
+        @[ @"2mg", @"po", @"dsk", @"do", @"nib", @"woz", @"hdv", @"img" ]);
+    if ([panel runModal] != NSModalResponseOK || !panel.URL)
+        return;
+    if (apple2session_iigs_set_disk(_session, drive, panel.URL.path.UTF8String) != 0)
+        [self alert:@"Cannot use that disk" info:@(apple2session_last_error(_session))];
+    else if (apple2session_iigs_drive_is_hd(drive))
+        [self showToast:@"Power cycle to use the hard disk"];
+}
+
+- (void)ejectDisk:(NSMenuItem *)sender
+{
+    apple2session_iigs_set_disk(_session, (int)sender.tag, "");
 }
 
 - (void)importSystemRoms:(id)sender
@@ -384,6 +435,99 @@ static const option_row kOptionRows[] = {
         return;
     apple2session_set_str(_session, row->key, name);
     _machineDirty = YES;
+    [self showMachineRows];
+}
+
+/* The IIgs has no AppleWin video modes or slot cards, and the others have none
+ * of its options. */
+- (void)showMachineRows
+{
+    const BOOL iigs = apple2session_machine_is_iigs(
+        apple2session_get_str(_session, "machine", "")) != 0;
+    for (NSArray<NSView *> *row in _apple2Rows)
+        [_machineGrid cellForView:row[0]].row.hidden = iigs;
+    for (NSArray<NSView *> *row in _iigsRows)
+        [_machineGrid cellForView:row[0]].row.hidden = !iigs;
+}
+
+/* ---- the Apple IIgs's rows ---- */
+
+- (NSPopUpButton *)iigsPopUp:(NSArray<NSString *> *)items selected:(int)sel action:(SEL)action
+{
+    NSPopUpButton *popup = [[NSPopUpButton alloc] init];
+    [popup addItemsWithTitles:items];
+    [popup selectItemAtIndex:sel];
+    popup.target = self;
+    popup.action = action;
+    return popup;
+}
+
+- (void)setMachineInt:(const char *)key fallback:(int)def value:(int)value
+{
+    if (apple2session_get_int(_session, key, def) == value) return;
+    apple2session_set_int(_session, key, value);
+    _machineDirty = YES;
+}
+
+- (void)iigsSpeedChanged:(NSPopUpButton *)sender
+{
+    apple2session_iigs_set_speed(_session, (int)sender.indexOfSelectedItem);
+}
+
+- (void)iigsMemoryChanged:(NSPopUpButton *)sender
+{
+    [self setMachineInt:"iigs_memory" fallback:8
+                  value:apple2session_iigs_memory_size((int)sender.indexOfSelectedItem)];
+}
+
+- (void)iigsRomChanged:(NSPopUpButton *)sender
+{
+    [self setMachineInt:"iigs_rom" fallback:1 value:sender.indexOfSelectedItem == 1 ? 3 : 1];
+}
+
+- (void)iigsBootChanged:(NSPopUpButton *)sender
+{
+    [self setMachineInt:"iigs_hd_first" fallback:0 value:(int)sender.indexOfSelectedItem];
+}
+
+- (void)iigsBorderChanged:(NSButton *)sender
+{
+    apple2session_iigs_set_border(_session, sender.state == NSControlStateValueOn);
+}
+
+- (NSArray<NSArray<NSView *> *> *)buildIIgsRows
+{
+    NSMutableArray<NSString *> *speeds = [NSMutableArray array];
+    NSMutableArray<NSString *> *sizes = [NSMutableArray array];
+    NSMutableArray<NSString *> *roms = [NSMutableArray array];
+    const char *name;
+    int size = 0;
+    for (int i = 0; (name = apple2session_iigs_speed_name(i)); i++) [speeds addObject:@(name)];
+    for (int i = 0; (name = apple2session_iigs_memory_name(i)); i++) {
+        [sizes addObject:@(name)];
+        if (apple2session_iigs_memory_size(i) == apple2session_get_int(_session, "iigs_memory", 8))
+            size = i;
+    }
+    for (int i = 0; (name = apple2session_iigs_rom_name(_session, i)); i++) [roms addObject:@(name)];
+    NSButton *border = [NSButton checkboxWithTitle:@"" target:self action:@selector(iigsBorderChanged:)];
+    border.state = apple2session_get_int(_session, "iigs_border", 0) ? NSControlStateValueOn
+                                                                     : NSControlStateValueOff;
+    return @[
+        @[ [self sectionLabel:@"Apple IIgs"], [NSTextField labelWithString:@""] ],
+        @[ [NSTextField labelWithString:@"Speed"],
+           [self iigsPopUp:speeds selected:apple2session_iigs_speed(_session)
+                    action:@selector(iigsSpeedChanged:)] ],
+        @[ [NSTextField labelWithString:@"Expansion memory"],
+           [self iigsPopUp:sizes selected:size action:@selector(iigsMemoryChanged:)] ],
+        @[ [NSTextField labelWithString:@"ROM version"],
+           [self iigsPopUp:roms selected:apple2session_get_int(_session, "iigs_rom", 1) == 3
+                    action:@selector(iigsRomChanged:)] ],
+        @[ [NSTextField labelWithString:@"Start from"],
+           [self iigsPopUp:@[ @"FujiNet", @"Hard disk image" ]
+                  selected:apple2session_get_int(_session, "iigs_hd_first", 0) != 0
+                    action:@selector(iigsBootChanged:)] ],
+        @[ [NSTextField labelWithString:@"Border"], border ],
+    ];
 }
 
 - (NSPopUpButton *)popUpForIntKey:(const char *)key
@@ -498,7 +642,7 @@ static const option_row kOptionRows[] = {
         [self sectionLabel:@"Machine"], [NSTextField labelWithString:@""]
     ]];
     for (int i = 0; i < OPTION_ROW_COUNT; i++) {
-        if (i == 2) /* the slots start here */
+        if (i == FIRST_SLOT_ROW)
             [rows addObject:@[
                 [self sectionLabel:@"Slots"], [NSTextField labelWithString:@""]
             ]];
@@ -507,6 +651,10 @@ static const option_row kOptionRows[] = {
             [self popUpForOptionRow:i]
         ]];
     }
+    /* everything after the model: the video mode, the Slots title, the slots */
+    _apple2Rows = [rows subarrayWithRange:NSMakeRange(2, rows.count - 2)];
+    _iigsRows = [self buildIIgsRows];
+    [rows addObjectsFromArray:_iigsRows];
     _externalField = [NSTextField textFieldWithString:@(
         apple2session_get_str(_session, "fujinet_external_addr", ""))];
     _externalField.placeholderString = @"0.0.0.0:1985";
@@ -551,14 +699,15 @@ static const option_row kOptionRows[] = {
     grid.rowSpacing = 8;
     grid.columnSpacing = 12;
     [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
+    _machineGrid = grid;
 
     NSTextField *note = [NSTextField
         labelWithString:@"FujiNet lives in slot 7, the bootable SmartPort "
                         @"slot the //e scans before the Disk ][ in slot 6.\n"
                         @"An external FujiNet connects to the address above "
                         @"(0.0.0.0 accepts the network).\n"
-                        @"Aspect ratio applies immediately. Machine options "
-                        @"and Scanlines take effect when this window is "
+                        @"Aspect ratio, and the IIgs's Speed and Border, apply "
+                        @"immediately. Machine options and Scanlines take effect when this window is "
                         @"closed."];
     note.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
     note.textColor = NSColor.secondaryLabelColor;
@@ -587,7 +736,7 @@ static const option_row kOptionRows[] = {
         wrap.orientation = NSUserInterfaceLayoutOrientationVertical;
         wrap.alignment = NSLayoutAttributeLeading;
         wrap.edgeInsets = NSEdgeInsetsMake(0, 16, 12, 16);
-        const NSSize fit = [wrap fittingSize];
+        const NSSize fit = [wrap fittingSize];   /* with every row, so either set fits */
         const CGFloat machineH = fit.height > 330 ? fit.height : 330;
         NSView *machineView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 640, machineH)];
         [wrap setFrame:NSMakeRect(0, machineH - fit.height, fit.width, fit.height)];
@@ -630,6 +779,7 @@ static const option_row kOptionRows[] = {
         [tabs addTabViewItem:inputItem];
         _settingsWindow.contentView = tabs;
         Apple2SetHelpContext(_settingsWindow, @"prefs/Machine");
+        [self showMachineRows];
     }
     [_settingsWindow center];
     [_settingsWindow makeKeyAndOrderFront:nil];
@@ -640,6 +790,12 @@ static const option_row kOptionRows[] = {
 {
     (void)tabView;
     Apple2SetHelpContext(_settingsWindow, [item.identifier isEqual:@"input"] ? @"prefs/Input" : @"prefs/Machine");
+}
+
+/* The mouse is the desktop's again once the picture has lost the keyboard. */
+- (void)windowDidResignKey:(NSNotification *)note
+{
+    if (note.object == _window) [_display setCaptured:NO];
 }
 
 /* Machine options are collected while the window is open and applied in one
@@ -737,6 +893,12 @@ static const option_row kOptionRows[] = {
     [media addItem:[self item:@"Import System ROMs…"
                        action:@selector(importSystemRoms:)
                           key:@""]];
+    _disksMenu = [[NSMenu alloc] initWithTitle:@"Apple IIgs Drives"];
+    _disksItem = [[NSMenuItem alloc] initWithTitle:@"Apple IIgs Drives" action:NULL keyEquivalent:@""];
+    _disksItem.submenu = _disksMenu;
+    [media addItem:_disksItem];
+    media.delegate = self;           /* menuNeedsUpdate: */
+    _mediaMenu = media;
     mediaItem.submenu = media;
     [menubar addItem:mediaItem];
 
@@ -845,6 +1007,7 @@ static const option_row kOptionRows[] = {
     _display.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     _display.frame = ((NSView *)_window.contentView).bounds;
     [_window.contentView addSubview:_display];
+    _window.delegate = self;         /* windowDidResignKey: */
     /* layer-backed, so the display's layer and the toast over it composite in
      * the order they were added */
     ((NSView *)_window.contentView).wantsLayer = YES;
@@ -857,6 +1020,9 @@ static const option_row kOptionRows[] = {
     [_display start];
 
     __weak AppDelegate *weakSelf = self;
+    _display.onCaptureChanged = ^(BOOL on) {
+        if (on) [weakSelf showToast:@"Mouse captured: Control+End or the middle button lets it go"];
+    };
     _controllers = [[Apple2ControllersWindow alloc]
         initWithSession:_session
                 appKeys:^BOOL(uint32_t keysym) { return [weakSelf handleAppKey:keysym]; }];

@@ -6,7 +6,8 @@ the app.
 # Getting started
 
 FujiNet Go Apple II is an Apple II with a FujiNet card in slot 7. The machine is
-AppleWin's: the 6502, the video, the sound, and the cards in the slots. The
+AppleWin's: the 6502, the video, the sound, and the cards in the slots. It can
+also be an [Apple IIgs](#apple-iigs), which is KEGS's. The
 FujiNet runs inside the app, as a SmartPort device on the slot 7 card, so the
 Apple //e starts straight into FujiNet's CONFIG, where you can pick a disk
 image to boot.
@@ -54,6 +55,8 @@ The machine's picture fills the window. The menus have:
 - **Reset** and **Power Cycle**: see [Reset and power](#reset-and-power).
 - **Import Disk Image…** and **Import System ROMs…**: see
   [Disks and ROMs](#disks-and-roms).
+- **Apple IIgs Drives** (while the machine is an Apple IIgs): see
+  [The IIgs's own drives](#the-iigss-own-drives).
 - **FujiNet Configuration…** and **FujiNet Console Log…**: see
   [FujiNet](#fujinet).
 - **Controllers** (<kbd>F9</kbd>): see [The Controllers window](#the-controllers-window).
@@ -76,7 +79,8 @@ in the Settings menu.
 <!-- only: windows -->
 
 The menu bar has Machine, Media, FujiNet, View and Help. The Machine menu has the
-Model, Video and Slot menus, and the FujiNet menu has **Connection…**; there is
+Model, Video and Slot menus (for an Apple IIgs, the Model and **Apple IIgs**
+menus), and the FujiNet menu has **Connection…**; there is
 no separate Preferences window: see
 [Preferences on Windows](#preferences-on-windows). The View menu has the Aspect
 Ratio and Scanlines choices and Fullscreen (<kbd>F11</kbd>).
@@ -92,7 +96,7 @@ and View menus have the rest.
 
 ## Reset and power
 
-- **Reset** is the Apple II's reset key.
+- **Reset** is the Apple II's reset key (Control-Reset on an Apple IIgs).
 - **Power Cycle** is the power switch: the machine starts again from nothing, and
   boots the card in slot 7 into CONFIG.
 
@@ -203,6 +207,9 @@ Option keys are held while the mouse button is down, and are buttons 0 and 1. Th
 keyboard is off by default, and the choice is remembered (setting
 `controllers_keyboard`; Caps Lock is `caps_lock`).
 
+On an Apple IIgs the same check box shows the Apple IIgs keyboard instead, with
+its keypad: see [The IIgs's keyboard and mouse](#the-iigss-keyboard-and-mouse).
+
 ## Changing the controls
 
 **Map** lets you change a control: click it, then click the control to change
@@ -253,8 +260,9 @@ is let go. A message shows in the window when a pad is connected or removed.
 Preferences pick what the app emulates, and a change restarts the machine:
 
 - **Model**: Enhanced Apple //e (the default), Apple \]\[ (Original), Apple \]\[+,
-  Apple \]\[ J-Plus, Apple //e, Pravets 82, Pravets 8M, Pravets 8A, Base64A or
-  TK3000 //e.
+  Apple \]\[ J-Plus, Apple //e, Pravets 82, Pravets 8M, Pravets 8A, Base64A,
+  TK3000 //e or Apple IIgs, which has a topic of its own: [Apple IIgs](#apple-iigs).
+  Video and Slots are not for the IIgs.
 - **Video**: how the picture is drawn: Color (Composite Monitor) (the default),
   Color (Composite Idealized), Color TV, B&W TV, Monochrome (Amber), Monochrome
   (Green), Monochrome (White) or Color (RGB Card/Monitor). The composite monitor
@@ -271,6 +279,74 @@ Preferences pick what the app emulates, and a change restarts the machine:
 
 FujiNet lives in slot 7, the bootable SmartPort slot the //e scans before the Disk
 \]\[ in slot 6. A Video HD card in slot 3 changes the picture's size.
+
+# Apple IIgs
+
+Choose **Apple IIgs** as the **Model** in [Preferences](#preferences). The IIgs is
+KEGS's: the 65816, super hi-res, the Ensoniq sound chip, the ADB keyboard and
+mouse, the clock and the battery RAM. The FujiNet is in slot 7 as on the //e, so
+the machine starts into CONFIG, and programs can use the standard and the
+extended SmartPort calls, as GS/OS does.
+
+<!-- context: prefs/IIgs -->
+## IIgs settings
+
+| Setting | Choices |
+|---|---|
+| **Speed** (`iigs_speed`) | 1 MHz, 2.8 MHz (normal), 8, 16, 32, 64 or 128 MHz (as a Zip accelerator card), or Unlimited |
+| **Expansion memory** (`iigs_memory`) | None, 1, 2, 3, 4, 6, 8, 10, 12 or 14 MB (maximum), on top of the 256 KB (ROM 01) or 1 MB (ROM 03) built in |
+| **ROM version** (`iigs_rom`) | ROM 01, or ROM 03 once you have imported one |
+| **Start from** (`iigs_hd_first`) | FujiNet, or Hard disk image: which of the slot 7 disks is first |
+| **Border** (`iigs_border`) | Shows the coloured border around the picture |
+
+Speed and Border apply at once. The others restart the machine.
+
+<!-- only: windows -->
+
+On Windows these are in **Machine ▸ Apple IIgs**.
+
+<!-- end -->
+
+The IIgs's own Control Panel can still pick its slow speed (1 MHz). Programs
+that time themselves by counting instructions, such as copy-protected 5.25"
+disks, want 2.8 MHz (normal) or 1 MHz.
+
+ROM 01 is part of the app. For ROM 03, use **Import System ROMs…**
+with a 256 KB image; a 128 KB ROM 01 image replaces the built-in one. The files
+can have any name.
+
+## The IIgs's keyboard and mouse
+
+The left <kbd>Alt</kbd> key is Command (the Apple key) and the right
+<kbd>Alt</kbd> key is Option. Command-Control-Esc opens the Desk Accessories
+menu, and the Control Panel in it. If your desktop keeps that combination, click
+it on the [Keyboard view](#keyboard-view), which shows the Apple IIgs's keyboard:
+its Shift, Control, Option and Command keys all latch until the next key.
+
+Click the picture to give the mouse to the IIgs. <kbd>Ctrl+End</kbd> or the
+middle button lets it go, and so does switching to another window.
+
+<!-- only: macos -->
+
+On a Mac the Alt keys are the two Option keys, and <kbd>End</kbd> on a small
+keyboard is Fn with the right arrow.
+
+<!-- end -->
+
+## The IIgs's own drives
+
+Besides the disks FujiNet mounts, the machine has two 3.5" drives (slot 5), two
+5.25" drives (slot 6) and two hard disks (slot 7, after the FujiNet's disks
+unless **Start from** says otherwise). The **Apple IIgs Drives** menu has
+**Insert…** and **Eject** for each. The images are used in place, and what the
+IIgs writes goes into the file. A hard disk image is seen after a
+**Power Cycle**. The settings are `iigs_disk_35_1`, `iigs_disk_35_2`,
+`iigs_disk_525_1`, `iigs_disk_525_2`, `iigs_disk_hd_1` and `iigs_disk_hd_2`.
+
+With no disk to start from, the IIgs says *Check startup device!* and waits:
+insert a disk and use **Power Cycle**, or **Reset** for BASIC.
+
+The battery RAM (what the Control Panel sets) is kept from one run to the next, and the clock is this computer's.
 
 # Disks and ROMs
 
@@ -345,6 +421,9 @@ On a Mac this window is called **Settings** (⌘,).
 - **Model**: which Apple II to emulate (setting `machine`).
 - **Video**: how the picture is drawn (setting `video_mode`).
 
+For an Apple IIgs, its own settings take the place of Video and the slots: see
+[IIgs settings](#iigs-settings).
+
 ## Slot settings
 
 - **Slot 3**, **Slot 4**, **Slot 5**, **Slot 6** and **Slot 7**: the card in each
@@ -411,7 +490,7 @@ blending, which follows Scanlines), `bindings` and `pad_assign` (the controls an
 the gamepads' ports, see [Changing the controls](#changing-the-controls)), and
 `enable_gamepad`, `controller_mode` and `controller_model` (the Input page), and
 `controllers_show_bindings`, `controllers_keyboard` and `caps_lock` (the
-Controllers window's choices).
+Controllers window's choices). The `iigs_` settings are in [Apple IIgs](#apple-iigs).
 
 # Debugger
 
@@ -438,6 +517,9 @@ The screen and the sound go on while the Debugger is open and the machine
 runs; only a stop freezes them. The soft switches are memory on the Apple II
 (`$C000` to `$C0FF`), so a breakpoint on one of them is an ordinary read or
 write breakpoint.
+
+On an Apple IIgs the Debugger is a 65816 one: the registers strip adds D and DBR and
+the M, X and E flags, and A, X, Y and SP are 16 bits.
 
 <!-- context: debugger/console -->
 ## Console
@@ -474,6 +556,9 @@ and `pc`, the flags `cf`, `zf`, `if`, `df`, `bf`, `vf` and `nf`, `[addr]` and
 <!-- context: debugger/disassembly -->
 ## Disassembly
 
+On an Apple IIgs this is the 65816, with 24-bit addresses, and the width of an
+immediate operand follows the M and X flags.
+
 The 6502 (the 65C02 on an Enhanced Apple //e) disassembled at the PC, with the
 labels from AppleWin's symbol files and the soft switch names. The current
 instruction is in the app's accent colour and breakpoints are red dots (grey
@@ -486,6 +571,9 @@ stopped and press <kbd>Enter</kbd>; the stack pointer takes `$F0` or `$01F0`.
 
 <!-- context: debugger/memory -->
 ## Memory
+
+On an Apple IIgs this is the whole 24-bit memory: **Bank** and Go To take
+addresses such as `$E12000` or `E1/2000`.
 
 The 64K the CPU sees right now (bank switching, the language card, auxiliary
 memory and the ROMs included), 16 bytes to a row; looking never touches a soft
@@ -587,6 +675,9 @@ page yourself and look at a page the program is drawing into before it flips
 to it; the memory is read the same way whatever the machine is showing.
 **Zoom** is 1 to 4, or Fit.
 
+An Apple IIgs adds Super hi-res, 640 by 200 from bank `$E1`, with each line's
+palette; Colours then shows the palette of the inspected line.
+
 **Overlays** draw over either view: *Grid* (7 by 8 text cells, 7 by 4 lo-res
 blocks, hi-res byte cells), *Mixed split* (the line below which mixed mode
 shows text), *Beam* (the scanline being drawn; the display is 192 of the
@@ -664,6 +755,7 @@ In the data folder:
 | Folder | Has |
 |---|---|
 | `roms` | the system ROMs you imported |
+| `iigs-battery-ram.bin` | the Apple IIgs's battery RAM |
 | `fujinet` | FujiNet's settings, its SD folder (`SD`) and its data |
 
 # Troubleshooting
@@ -672,6 +764,8 @@ In the data folder:
   Card/Monitor)* with no RGB card; choose another video mode.
 - **The machine does not boot into CONFIG**: the slot 7 card must be *FujiNet*, and
   the Disk \]\[ in slot 6 must not boot first; check Preferences ▸ Machine.
+- **The Apple IIgs says Check startup device!**: no disk was found to start from.
+  See [The IIgs's own drives](#the-iigss-own-drives).
 - **Unsupported disk image**: the file is not one of `.dsk`, `.do`, `.po`, `.2mg`,
   `.nib`, `.woz` or `.hdv`.
 - **A port is taken**: another program is using 1985 or 64001. Close the other
@@ -689,6 +783,7 @@ version 3 or later. Copyright © 2026 Thomas Cherryhomes.
 
 - **AppleWin** (the Apple II emulator, GPL-2.0-or-later), as its libretro core, is
   the machine.
+- **KEGS** (the Apple IIgs emulator by Kent Dickey, GPL-3.0) is the Apple IIgs.
 - **The FujiNet firmware** (GPL-3.0-or-later) runs inside the app.
 - The Apple II system ROMs the app embeds are Apple's firmware; see
   `COMPLIANCE.md`. "Apple" and "Apple II" are trademarks of their owner, used to

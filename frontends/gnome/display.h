@@ -16,7 +16,7 @@ G_DECLARE_FINAL_TYPE(Apple2Display, apple2_display, APPLE2, DISPLAY, GtkWidget)
 
 typedef enum {
     /* Default: what the machine looked like on a real monitor. The core
-     * renders 560x384 (or 640x400 with VidHD), which is not 4:3 -- Apple II
+     * renders 560x384 (or 640x400 with VidHD or a IIgs), which is not 4:3 -- Apple II
      * pixels are not square. */
     APPLE2_ASPECT_TV_4_3 = 0,
     /* One core pixel per display pixel, i.e. the frame's own ratio. */
@@ -27,5 +27,10 @@ typedef enum {
 GtkWidget *apple2_display_new(apple2session *session);
 void apple2_display_set_aspect_mode(Apple2Display *self, Apple2AspectMode mode);
 void apple2_display_set_smooth(Apple2Display *self, gboolean smooth);
+/* The mouse belongs to the IIgs: hidden, its movement sent to the machine. A
+ * click on the picture captures it (only a IIgs has one); Ctrl+End or the
+ * middle button lets it go. "capture-changed" says when. */
+void apple2_display_set_captured(Apple2Display *self, gboolean on);
+gboolean apple2_display_captured(Apple2Display *self);
 
 G_END_DECLS

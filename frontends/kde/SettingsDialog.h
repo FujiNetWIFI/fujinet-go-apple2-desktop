@@ -45,7 +45,15 @@ private:
                             const char *key,
                             const char *(*nameAt)(int), const char *def);
 
+    QWidget *iigsBox();
+    /* The IIgs's options for a IIgs, the video mode and slots for the rest. */
+    void showMachineRows();
+
     apple2session *m_session;
+    QFormLayout *m_machineForm = nullptr;
+    QComboBox *m_video = nullptr;
+    QWidget *m_slots = nullptr;
+    QWidget *m_iigs = nullptr;
     QCheckBox *m_external = nullptr;
     QLineEdit *m_externalAddr = nullptr;
     bool m_machineDirty = false;

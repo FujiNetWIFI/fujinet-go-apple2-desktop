@@ -27,6 +27,8 @@ struct _Apple2Window {
     Apple2Display *display;
     AdwToastOverlay *toasts;
     GtkMenuButton *menu_button;
+    GMenu *disk_menu;              /* the IIgs drives, filled as the menu opens */
+    int disk_drive;                /* the one the open dialog is for */
     unsigned pad_generation;       /* the pad set the last toast was for */
 };
 
@@ -42,6 +44,7 @@ void apple2_window_toast(Apple2Window *self, const char *message)
 void apple2_window_restart_session(Apple2Window *self)
 {
     apple2session_start_opts opts;
+    apple2_display_set_captured(self->display, FALSE);
     apple2session_stop(self->session);
     apple2session_default_opts(self->session, &opts);
     if (apple2session_start(self->session, &opts) != 0)
@@ -133,6 +136,12 @@ gboolean apple2_window_key(Apple2Window *self, guint keyval, guint keycode,
         if (released)
             return TRUE;
         return forward_key(self, keyval, state, 0);
+    }
+
+    /* Ctrl+End lets the IIgs's mouse go */
+    if (ctrl && keyval == GDK_KEY_End && apple2_display_captured(self->display)) {
+        apple2_display_set_captured(self->display, FALSE);
+        return TRUE;
     }
 
     /* Map capture, then the bindings (Ctrl chords are never bound) */
@@ -231,6 +240,16 @@ static void on_focus_leave(GtkEventControllerFocus *controller,
     (void)controller;
     /* a held key never gets its release event once focus is gone */
     apple2_window_release_keys(APPLE2_WINDOW(user_data));
+    apple2_display_set_captured(APPLE2_WINDOW(user_data)->display, FALSE);
+}
+
+static void on_capture_changed(Apple2Display *display, gboolean on,
+                               gpointer user_data)
+{
+    (void)display;
+    if (on)
+        apple2_window_toast(user_data, "Mouse captured: Ctrl+End or the "
+                                       "middle button lets it go");
 }
 
 /* ---- actions ------------------------------------------------------------ */
@@ -368,6 +387,85 @@ static void action_import_roms(GSimpleAction *action, GVariant *param,
     g_object_unref(dialog);
 }
 
+/* ---- the IIgs's own drives ---- */
+
+static void disk_chosen(GObject *source, GAsyncResult *result,
+                        gpointer user_data)
+{
+    Apple2Window *self = APPLE2_WINDOW(user_data);
+    g_autoptr(GFile) file =
+        gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
+    g_autofree char *path = file ? g_file_get_path(file) : NULL;
+
+    if (!path)
+        return;
+    if (apple2session_iigs_set_disk(self->session, self->disk_drive, path) != 0)
+        apple2_window_toast(self, apple2session_last_error(self->session));
+    else if (apple2session_iigs_drive_is_hd(self->disk_drive))
+        apple2_window_toast(self, "Power cycle to use the hard disk");
+}
+
+static void action_disk_insert(GSimpleAction *action, GVariant *param,
+                               gpointer user_data)
+{
+    Apple2Window *self = APPLE2_WINDOW(user_data);
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    GtkFileFilter *filter = gtk_file_filter_new();
+    GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+    static const char *const exts[] = { "2mg", "po", "dsk", "do", "nib", "woz",
+                                        "hdv", "img", NULL };
+    int i;
+    (void)action;
+
+    self->disk_drive = g_variant_get_int32(param);
+    gtk_file_filter_set_name(filter, "Disk images");
+    for (i = 0; exts[i]; i++)
+        gtk_file_filter_add_suffix(filter, exts[i]);
+    g_list_store_append(filters, filter);
+    gtk_file_dialog_set_title(dialog, apple2session_iigs_drive_name(self->disk_drive));
+    gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
+    gtk_file_dialog_open(dialog, GTK_WINDOW(self), NULL, disk_chosen, self);
+    g_object_unref(filters);
+    g_object_unref(dialog);
+}
+
+static void action_disk_eject(GSimpleAction *action, GVariant *param,
+                              gpointer user_data)
+{
+    (void)action;
+    apple2session_iigs_set_disk(APPLE2_WINDOW(user_data)->session,
+                                g_variant_get_int32(param), "");
+}
+
+/* The drives and what is in them; empty (so not shown) on a //e. */
+static void fill_disk_menu(GtkMenuButton *button, GParamSpec *pspec,
+                           gpointer user_data)
+{
+    Apple2Window *self = APPLE2_WINDOW(user_data);
+    int i;
+    (void)pspec;
+
+    if (!gtk_menu_button_get_active(button))
+        return;
+    g_menu_remove_all(self->disk_menu);
+    if (!apple2session_is_iigs(self->session))
+        return;
+    for (i = 0; i < APPLE2_IIGS_DRIVES; i++) {
+        const char *disk = apple2session_iigs_disk(self->session, i);
+        g_autoptr(GMenu) drive = g_menu_new();
+        g_autofree char *name = disk[0] ? g_path_get_basename(disk) : NULL;
+        g_autofree char *title =
+            g_strdup_printf("%s: %s", apple2session_iigs_drive_name(i),
+                            name ? name : "empty");
+        g_autofree char *insert = g_strdup_printf("win.disk-insert(%d)", i);
+        g_autofree char *eject = g_strdup_printf("win.disk-eject(%d)", i);
+        g_menu_append(drive, "Insert…", insert);
+        if (name)
+            g_menu_append(drive, "Eject", eject);
+        g_menu_append_submenu(self->disk_menu, title, G_MENU_MODEL(drive));
+    }
+}
+
 static void action_fujinet_config(GSimpleAction *action, GVariant *param,
                                   gpointer user_data)
 {
@@ -425,14 +523,15 @@ static void action_about(GSimpleAction *action, GVariant *param,
         "developer-name", "Thomas Cherryhomes",
         "version", APPLE2_VERSION_STRING,
         "license-type", GTK_LICENSE_GPL_3_0,
-        "comments", "Self-contained Apple II with built-in FujiNet",
+        "comments", "Self-contained Apple II with built-in FujiNet. "
+                    "Emulation by AppleWin and KEGS.",
         "website", "https://fujinet.online/",
         NULL);
 }
 
 /* ---- construction ------------------------------------------------------- */
 
-static GMenu *build_menu(void)
+static GMenu *build_menu(GMenu *disks)
 {
     GMenu *menu = g_menu_new();
     GMenu *machine = g_menu_new();
@@ -448,6 +547,7 @@ static GMenu *build_menu(void)
     g_menu_append(media, "Import Disk Image…", "win.import-media");
     g_menu_append(media, "Import System ROMs…", "win.import-roms");
     g_menu_append_section(menu, "Media", G_MENU_MODEL(media));
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(disks));
 
     g_menu_append(fujinet, "FujiNet Configuration…", "win.fujinet-config");
     g_menu_append(fujinet, "FujiNet Console Log…", "win.fujinet-log");
@@ -475,6 +575,8 @@ static const GActionEntry win_actions[] = {
     {.name = "power-cycle", .activate = action_power_cycle},
     {.name = "import-media", .activate = action_import_media},
     {.name = "import-roms", .activate = action_import_roms},
+    {.name = "disk-insert", .activate = action_disk_insert, .parameter_type = "i"},
+    {.name = "disk-eject", .activate = action_disk_eject, .parameter_type = "i"},
     {.name = "fujinet-config", .activate = action_fujinet_config},
     {.name = "fujinet-log", .activate = action_fujinet_log},
     {.name = "controllers", .activate = action_controllers},
@@ -539,12 +641,17 @@ GtkWidget *apple2_window_new(AdwApplication *app, apple2session *session)
     header = ADW_HEADER_BAR(adw_header_bar_new());
     self->menu_button = GTK_MENU_BUTTON(gtk_menu_button_new());
     gtk_menu_button_set_icon_name(self->menu_button, "open-menu-symbolic");
-    menu = build_menu();
+    self->disk_menu = g_menu_new();     /* the window's for its life */
+    g_signal_connect(self->menu_button, "notify::active",
+                     G_CALLBACK(fill_disk_menu), self);
+    menu = build_menu(self->disk_menu);
     gtk_menu_button_set_menu_model(self->menu_button, G_MENU_MODEL(menu));
     g_object_unref(menu);
     adw_header_bar_pack_end(header, GTK_WIDGET(self->menu_button));
 
     self->display = APPLE2_DISPLAY(apple2_display_new(session));
+    g_signal_connect(self->display, "capture-changed",
+                     G_CALLBACK(on_capture_changed), self);
     self->toasts = ADW_TOAST_OVERLAY(adw_toast_overlay_new());
     adw_toast_overlay_set_child(self->toasts, GTK_WIDGET(self->display));
 

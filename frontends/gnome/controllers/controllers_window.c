@@ -65,7 +65,7 @@
 #define GAP 0.55                /* between the stage, the strip and the keyboard */
 #define STRIP_H 0.9             /* the console strip, units (core layout) */
 #define MAX_CTL 16
-#define MAX_CAPS 80
+#define MAX_CAPS 96
 #define KNOB_NUDGE 0.08f        /* one scroll step turns a knob by this much */
 #define MAX_PADS 8              /* pads listed (SDL opens few more) */
 #define PAD_ROWS 2              /* pad rows the window reserves; more scroll */
@@ -181,10 +181,10 @@ static void stop_rgb(cairo_pattern_t *pat, double offset, guint32 col)
                                      ((col >> 8) & 0xFF) / 255.0, (col & 0xFF) / 255.0);
 }
 
-/* Text centred in a box, in an absolute pixel size, ellipsized to the box. */
-static void legend(cairo_t *cctx, GtkWidget *widget, const char *text, double pxsize,
-                   gboolean bold, guint32 colour, double xpos, double ypos, double boxw,
-                   double boxh)
+/* Text in a box, in an absolute pixel size, ellipsized to the box. */
+static void legend_at(cairo_t *cctx, GtkWidget *widget, const char *text, double pxsize,
+                      gboolean bold, gboolean slant, PangoAlignment align, guint32 colour,
+                      double xpos, double ypos, double boxw, double boxh)
 {
     PangoLayout *lay = gtk_widget_create_pango_layout(widget, text);
     PangoFontDescription *fdesc = pango_font_description_new();
@@ -192,11 +192,12 @@ static void legend(cairo_t *cctx, GtkWidget *widget, const char *text, double px
 
     pango_font_description_set_family(fdesc, "Sans");
     pango_font_description_set_weight(fdesc, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+    pango_font_description_set_style(fdesc, slant ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
     pango_font_description_set_absolute_size(fdesc, pxsize * PANGO_SCALE);
     pango_layout_set_font_description(lay, fdesc);
     pango_layout_set_width(lay, (int)(boxw * PANGO_SCALE));
     pango_layout_set_ellipsize(lay, PANGO_ELLIPSIZE_END);
-    pango_layout_set_alignment(lay, PANGO_ALIGN_CENTER);
+    pango_layout_set_alignment(lay, align);
     pango_layout_get_pixel_size(lay, &textw, &texth);
     rgb(cctx, colour);
     cairo_move_to(cctx, xpos, ypos + (boxh - texth) / 2.0);
@@ -206,6 +207,15 @@ static void legend(cairo_t *cctx, GtkWidget *widget, const char *text, double px
     cairo_new_path(cctx);
     pango_font_description_free(fdesc);
     g_object_unref(lay);
+}
+
+/* The same, centred. */
+static void legend(cairo_t *cctx, GtkWidget *widget, const char *text, double pxsize,
+                   gboolean bold, guint32 colour, double xpos, double ypos, double boxw,
+                   double boxh)
+{
+    legend_at(cctx, widget, text, pxsize, bold, FALSE, PANGO_ALIGN_CENTER, colour, xpos, ypos,
+              boxw, boxh);
 }
 
 /* A host key's name as a small legend: the long ones shortened to fit. */
@@ -377,14 +387,12 @@ static Hit hit_at(double xpos, double ypos)
 
     if (g_kb_on) {
         kb_origin(&oxp, &oyp);
-        for (idx = g_kbn - 1; idx >= 0; idx--) {
-            const apple2_keycap *cap = &g_kb[idx];
-            if (xpos >= oxp + U(cap->xpos) && xpos < oxp + U(cap->xpos + cap->width) &&
-                ypos >= oyp + U(cap->ypos) && ypos < oyp + U(cap->ypos + cap->height)) {
-                hit.sect = S_KEY;
-                hit.idx = idx;
-                return hit;
-            }
+        idx = apple2session_keyboard_hit(g_session, (float)((xpos - oxp) / UNIT),
+                                         (float)((ypos - oyp) / UNIT));
+        if (idx >= 0 && idx < g_kbn) {
+            hit.sect = S_KEY;
+            hit.idx = idx;
+            return hit;
         }
     }
     view_origin(APPLE2_VIEW_CONSOLE, &oxp, &oyp);
@@ -1056,8 +1064,88 @@ static void draw_strip(cairo_t *cctx, GtkWidget *widget)
 
 /* ---- the keyboard ------------------------------------------------------------------- */
 
+/* A cap's outline: a rounded rectangle, or an L when it has a notch. */
+static void cap_path(cairo_t *cctx, const apple2_keycap *cap, double xpos, double ypos,
+                     double wid, double hgt)
+{
+    const double rad = U(0.12), nwd = U(cap->notch_w), nht = U(cap->notch_h);
+    if (cap->notch_w <= 0) {
+        rrect(cctx, xpos, ypos, wid, hgt, rad);
+        return;
+    }
+    cairo_new_sub_path(cctx);
+    cairo_arc(cctx, xpos + nwd + rad, ypos + rad, rad, G_PI, 3 * G_PI / 2);
+    cairo_arc(cctx, xpos + wid - rad, ypos + rad, rad, -G_PI / 2, 0);
+    cairo_arc(cctx, xpos + wid - rad, ypos + hgt - rad, rad, 0, G_PI / 2);
+    cairo_arc(cctx, xpos + rad, ypos + hgt - rad, rad, G_PI / 2, G_PI);
+    cairo_arc(cctx, xpos + rad, ypos + nht + rad, rad, G_PI, 3 * G_PI / 2);
+    cairo_line_to(cctx, xpos + nwd, ypos + nht);
+    cairo_close_path(cctx);
+}
+
+/* The looped square of the Command key. */
+static void command_glyph(cairo_t *cctx, double cenx, double ceny, double size, guint32 ink)
+{
+    const double rad = size * 0.17, half = size * 0.16, arm = half + rad;
+    cairo_new_path(cctx);
+    cairo_arc(cctx, cenx + arm, ceny - arm, rad, G_PI, G_PI / 2);
+    cairo_line_to(cctx, cenx - arm, ceny - half);
+    cairo_arc(cctx, cenx - arm, ceny - arm, rad, G_PI / 2, 0);
+    cairo_line_to(cctx, cenx - half, ceny + arm);
+    cairo_arc(cctx, cenx - arm, ceny + arm, rad, 0, 3 * G_PI / 2);
+    cairo_line_to(cctx, cenx + arm, ceny + half);
+    cairo_arc(cctx, cenx + arm, ceny + arm, rad, 3 * G_PI / 2, G_PI);
+    cairo_close_path(cctx);
+    rgb(cctx, ink);
+    cairo_set_line_width(cctx, 1.2);
+    cairo_stroke(cctx);
+}
+
+/* The IIgs prints its legends slanted, in lower case, at the lower left. */
+static void gs_legends(cairo_t *cctx, GtkWidget *widget, const apple2_keycap *cap, guint32 ink,
+                       guint32 face, double xpos, double ypos, double wid, double hgt)
+{
+    const double pad = U(0.2), line = U(0.4);
+    const char *space;
+
+    if (cap->kind == APPLE2_KEYCAP_RESET) {
+        cairo_move_to(cctx, xpos + U(0.14), ypos + hgt / 2);
+        cairo_rel_line_to(cctx, U(0.24), -U(0.15));
+        cairo_rel_line_to(cctx, 0, U(0.3));
+        cairo_close_path(cctx);
+        rgb(cctx, ink);
+        cairo_set_line_width(cctx, 1.2);
+        cairo_stroke(cctx);
+        legend_at(cctx, widget, cap->legend, 9, FALSE, TRUE, PANGO_ALIGN_LEFT, ink,
+                  xpos + U(0.5), ypos, wid - U(0.5), hgt);
+    } else if (cap->kind == APPLE2_KEYCAP_MODIFIER && cap->keysym == APPLE2_MOD_COMMAND) {
+        apple_glyph(cctx, xpos + U(0.38), ypos + hgt * 0.5, U(0.5), ink, FALSE, face);
+        command_glyph(cctx, xpos + wid - U(0.4), ypos + hgt * 0.55, U(0.5), ink);
+    } else if (cap->kind == APPLE2_KEYCAP_CHAR && cap->shifted) {
+        legend_at(cctx, widget, cap->shifted, 11, FALSE, TRUE, PANGO_ALIGN_LEFT, ink, xpos + pad,
+                  ypos + U(0.06), wid - pad, line);
+        legend_at(cctx, widget, cap->legend, 11, FALSE, TRUE, PANGO_ALIGN_LEFT, ink, xpos + pad,
+                  ypos + U(0.46), wid - pad, line);
+    } else if ((space = strchr(cap->legend, ' ')) != NULL) {
+        char upper[16];
+        g_strlcpy(upper, cap->legend, MIN(sizeof upper, (gsize)(space - cap->legend) + 1));
+        legend_at(cctx, widget, upper, 8.5, FALSE, TRUE, PANGO_ALIGN_LEFT, ink, xpos + U(0.12),
+                  ypos + U(0.2), wid - U(0.12), U(0.3));
+        legend_at(cctx, widget, space + 1, 8.5, FALSE, TRUE, PANGO_ALIGN_LEFT, ink, xpos + U(0.12),
+                  ypos + U(0.52), wid - U(0.12), U(0.3));
+    } else if ((guchar)cap->legend[0] >= 0xE2) {
+        legend_at(cctx, widget, cap->legend, 13, FALSE, FALSE, PANGO_ALIGN_CENTER, ink, xpos, ypos, wid, hgt);
+    } else if (cap->legend[0]) {
+        const gboolean word = strlen(cap->legend) > 1;
+        const double left = word ? U(0.12) : pad;
+        legend_at(cctx, widget, cap->legend, word ? 9 : 12, FALSE, TRUE, PANGO_ALIGN_LEFT, ink,
+                  xpos + left, ypos + hgt - U(0.58), wid - left, U(0.46));
+    }
+}
+
 static void draw_cap(cairo_t *cctx, GtkWidget *widget, int idx)
 {
+    const gboolean gs = apple2session_is_iigs(g_session);
     const apple2_keycap *cap = &g_kb[idx];
     const int held = idx < MAX_CAPS ? g_cap_held[idx] : 0;
     const gboolean down = held & 1, latched = (held & 2) != 0;
@@ -1070,21 +1158,32 @@ static void draw_cap(cairo_t *cctx, GtkWidget *widget, int idx)
                          ? COL_KB_CAP : COL_KB_MOD;
     guint32 ink;
 
+    if (gs) face = COL_KB_CAP;          /* one colour all over */
+    if (cap->kind == APPLE2_KEYCAP_BLANK) {
+        rrect(cctx, xpos, ypos, wid, hgt, 1);
+        rgb(cctx, COL_KB_MOD);
+        cairo_fill_preserve(cctx);
+        rgb(cctx, COL_KB_SHADOW);
+        cairo_set_line_width(cctx, 1);
+        cairo_stroke(cctx);
+        return;
+    }
     if (hot) face = mix(face, 0xFFFFFF, 0.35);
     if (down) face = COL_ACCENT;
     ink = down ? COL_HELD_INK : COL_KB_INK;
 
-    rrect(cctx, xpos, ypos + 3, wid, hgt - 1, U(0.12));
+    cap_path(cctx, cap, xpos, ypos + 3, wid, hgt - 1);
     rgb(cctx, down ? mix(COL_ACCENT, 0x000000, 0.45) : COL_KB_SHADOW);
     cairo_fill(cctx);
-    rrect(cctx, xpos, ypos + drop, wid, hgt - 2, U(0.12));
+    cap_path(cctx, cap, xpos, ypos + drop, wid, hgt - 2);
     rgb(cctx, face);
     cairo_fill_preserve(cctx);
     rgb(cctx, down ? COL_HELD_INK : mix(face, 0x000000, 0.32));
     cairo_set_line_width(cctx, down ? 2 : 1);
     cairo_stroke(cctx);
 
-    switch (cap->kind) {
+    if (gs) gs_legends(cctx, widget, cap, ink, face, xpos, ypos + drop, wid, hgt - 2);
+    else switch (cap->kind) {
     case APPLE2_KEYCAP_APPLE: {
         const gboolean closed = cap->keysym == 1;
         apple_glyph(cctx, xpos + wid / 2, ypos + hgt * 0.38 + drop, U(0.62), ink, closed, face);
@@ -1115,7 +1214,7 @@ static void draw_cap(cairo_t *cctx, GtkWidget *widget, int idx)
     }
     if (latched || (cap->kind == APPLE2_KEYCAP_LOCK && latched)) {
         /* a latch that is on: a dot in the corner */
-        cairo_arc(cctx, xpos + U(0.17), ypos + U(0.17), 3.5, 0, 2 * G_PI);
+        cairo_arc(cctx, gs ? xpos + wid - U(0.17) : xpos + U(0.17), ypos + U(0.17), 3.5, 0, 2 * G_PI);
         rgb(cctx, COL_ACCENT);
         cairo_fill_preserve(cctx);
         rgb(cctx, COL_HELD_INK);
@@ -1483,7 +1582,7 @@ static gboolean on_area_tooltip(GtkWidget *widget, int xpos, int ypos, gboolean 
             g_snprintf(text, sizeof text, "%s: latches until the next key (click again to release)",
                        cap->legend);
         else if (cap->kind == APPLE2_KEYCAP_LOCK)
-            g_snprintf(text, sizeof text, "Caps Lock: on at power-up, like the real //e");
+            g_snprintf(text, sizeof text, "Caps Lock: letters type capitals");
         else if (cap->kind == APPLE2_KEYCAP_APPLE)
             g_snprintf(text, sizeof text, cap->keysym == 1 ? "Option (Closed Apple): held while pressed (button 1)"
                                                            : "Open Apple: held while pressed (button 0)");
@@ -1695,6 +1794,17 @@ static void refresh_pads(void)
     refresh_pad_ports();
 }
 
+/* The running machine's keyboard; TRUE when it is not the one shown. */
+static gboolean load_keyboard(void)
+{
+    const apple2_keycap *was = g_kb;
+    g_kb = apple2session_keyboard_layout(g_session, &g_kbn, &g_kbw, &g_kbh);
+    if (g_kbn > MAX_CAPS) g_kbn = MAX_CAPS;
+    if (g_kb == was) return FALSE;
+    memset(g_cap_held, 0, sizeof g_cap_held);
+    return TRUE;
+}
+
 /* Keeps the mode, model and keyboard widgets in step with the session (the
  * Preferences page and the settings file move them too), and the pad rows. */
 static void sync_widgets(void)
@@ -1716,6 +1826,10 @@ static void sync_widgets(void)
     }
     if (kbon != g_kb_on) {
         g_kb_on = kbon;
+        resized = TRUE;
+    }
+    if (load_keyboard()) {              /* another machine, another keyboard */
+        g_hover.sect = g_press.sect = S_NONE;
         resized = TRUE;
     }
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g_mode_btn[g_mode == APPLE2_MODE_PADDLES]), TRUE);
@@ -2010,8 +2124,7 @@ static void build_window(GtkWindow *parent)
     install_css();
     for (view = 0; view < APPLE2_VIEW_COUNT; view++)
         g_lay[view] = apple2session_controls_layout(view, &g_cnt[view], &g_vw[view], &g_vh[view]);
-    g_kb = apple2session_keyboard_layout(&g_kbn, &g_kbw, &g_kbh);
-    if (g_kbn > MAX_CAPS) g_kbn = MAX_CAPS;
+    load_keyboard();
     memset(g_lit, 0, sizeof g_lit);
     memset(g_turn_lit, 0, sizeof g_turn_lit);
     memset(g_cap_held, 0, sizeof g_cap_held);
@@ -2093,7 +2206,7 @@ static void build_window(GtkWindow *parent)
     g_kb_check = gtk_check_button_new_with_label("Keyboard");
     gtk_widget_set_focus_on_click(g_kb_check, FALSE);
     gtk_widget_set_margin_start(g_kb_check, 6);
-    gtk_widget_set_tooltip_text(g_kb_check, "Show the Apple IIe keyboard: click its keys to type");
+    gtk_widget_set_tooltip_text(g_kb_check, "Show the machine's own keyboard: click its keys to type");
     g_signal_connect(g_kb_check, "toggled", G_CALLBACK(on_kb_toggled), NULL);
     gtk_box_append(GTK_BOX(modes), g_kb_check);
     gtk_box_append(GTK_BOX(stage), modes);

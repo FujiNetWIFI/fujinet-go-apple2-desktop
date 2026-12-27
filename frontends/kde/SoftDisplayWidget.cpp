@@ -68,7 +68,17 @@ bool SoftDisplayWidget::event(QEvent *e)
     return QWidget::event(e);
 }
 
-void SoftDisplayWidget::keyPressEvent(QKeyEvent *event) { keyforward::keyPress(m_session, event); }
+void SoftDisplayWidget::keyPressEvent(QKeyEvent *event)
+{
+    /* Ctrl+End lets the IIgs's mouse go */
+    if (event->key() == Qt::Key_End && event->modifiers().testFlag(Qt::ControlModifier) &&
+        m_mouse.captured()) {
+        m_mouse.setCaptured(false);
+        event->accept();
+        return;
+    }
+    keyforward::keyPress(m_session, event);
+}
 void SoftDisplayWidget::keyReleaseEvent(QKeyEvent *event) { keyforward::keyRelease(m_session, event); }
 
 void SoftDisplayWidget::onFrame()

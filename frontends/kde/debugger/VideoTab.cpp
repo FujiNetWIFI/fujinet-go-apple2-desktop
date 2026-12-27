@@ -284,9 +284,9 @@ VideoTab::VideoTab(apple2session *session, QWidget *parent) : QWidget(parent)
     m_switches = makeTable({ QStringLiteral("Switch"), QStringLiteral("State"), QStringLiteral("Age"),
                              QStringLiteral("Set"), QStringLiteral("Clear"), QStringLiteral("Meaning"), QStringLiteral("") });
     m_switches->setObjectName(QStringLiteral("videoSwitches"));
-    m_switches->setRowCount(APPLE2VID_SW_COUNT);
+    m_switches->setRowCount(APPLE2VID_SW_MAX);
     m_switches->verticalHeader()->setDefaultSectionSize(28);
-    for (int i = 0; i < APPLE2VID_SW_COUNT; ++i) {
+    for (int i = 0; i < APPLE2VID_SW_MAX; ++i) {
         auto *b = new QPushButton(QStringLiteral("Break on change"));
         b->setToolTip(QStringLiteral("Read and write breakpoints on both of the switch's addresses"));
         connect(b, &QPushButton::clicked, this, [this, i] {
@@ -426,18 +426,20 @@ void VideoTab::pinAt(int x, int y)
 void VideoTab::breakOnPixel()
 {
     const apple2vid_pixel *p = apple2vid_tab_pixel(m_tab);
-    const int main = p && p->valid ? p->main_addr : -1, aux = p && p->valid ? p->aux_addr : -1;
+    const int main = p && p->valid && p->main_addr >= 0 ? (int)apple2vid_tab_address(m_tab, 0, p->main_addr) : -1;
+    const int aux = p && p->valid && p->aux_addr >= 0 ? (int)apple2vid_tab_address(m_tab, 1, p->aux_addr) : -1;
     /* a second double-click on the same byte adds nothing */
     auto have = [this](int addr) {
         if (addr < 0 || !m_dbg) return addr < 0;
         static apple2debug_breakpoint bps[256];
         const int n = apple2debug_breakpoint_list(m_dbg, bps, 256);
         for (int i = 0; i < n; ++i)
-            if (bps[i].enabled && (bps[i].type & APPLE2DEBUG_BP_WRITE) && bps[i].start == addr && bps[i].end == addr)
+            if (bps[i].enabled && (bps[i].type & APPLE2DEBUG_BP_WRITE) && (int)bps[i].start == addr &&
+                (int)bps[i].end == addr)
                 return true;
         return false;
     };
-    const bool already = main >= 0 && have(main) && have(aux);
+    const bool already = (main >= 0 || aux >= 0) && have(main) && have(aux);
     const int id = already ? 0 : apple2vid_tab_break_on_pixel(m_tab);
     if (id >= 0 && (main >= 0 || aux >= 0)) {
         QString what;
@@ -457,12 +459,14 @@ void VideoTab::showPixelInMemory()
         note(QStringLiteral("Hover or pin a pixel first"));
         return;
     }
-    if (p->main_addr >= 0)
-        emit showInMemory(APPLE2_BANK_MAIN, p->main_addr, p->main_addr);
-    else if (p->aux_addr >= 0)
-        emit showInMemory(APPLE2_BANK_AUX, p->aux_addr, p->aux_addr);
-    else
+    const bool aux = p->main_addr < 0;
+    if (aux && p->aux_addr < 0) {
         note(QStringLiteral("That pixel has no memory byte"));
+        return;
+    }
+    /* the IIgs's screen banks have addresses of their own */
+    const int a = (int)apple2vid_tab_address(m_tab, aux, aux ? p->aux_addr : p->main_addr);
+    emit showInMemory(a > 0xFFFF ? APPLE2_BANK_CURRENT : aux ? APPLE2_BANK_AUX : APPLE2_BANK_MAIN, a, a);
 }
 
 void VideoTab::updatePixelSection()
@@ -478,7 +482,9 @@ void VideoTab::fillSwitches()
 {
     const apple2vid_switch *s;
     const int n = apple2vid_tab_switches(m_tab, &s);
-    for (int i = 0; i < n && i < APPLE2VID_SW_COUNT; ++i) {
+    for (int i = APPLE2VID_SW_COUNT; i < APPLE2VID_SW_MAX; ++i)
+        m_switches->setRowHidden(i, i >= n);        /* the IIgs has one more */
+    for (int i = 0; i < n && i < APPLE2VID_SW_MAX; ++i) {
         const bool hot = s[i].age < APPLE2VID_SW_FADE;
         const bool dim = !hot;
         setCell(m_switches, i, 0, QString::fromUtf8(s[i].name), hot);

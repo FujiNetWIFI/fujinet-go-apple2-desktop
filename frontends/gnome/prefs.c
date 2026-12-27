@@ -41,6 +41,8 @@ typedef struct {
     int pad_mode;                       /* the mode the rows were built for */
     guint pad_timer;
     gboolean syncing;                   /* a refresh, not the user, is moving a row */
+    GtkWidget *apple2_only[2];          /* the Video row, the slots: hidden for a IIgs */
+    GtkWidget *iigs_only;               /* its group: hidden for the others */
 } PrefsState;
 
 typedef struct {
@@ -79,6 +81,20 @@ static void combo_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
     mark_changed(b);
 }
 
+/* The IIgs has no AppleWin video modes or slot cards, and the others have none
+ * of its options. */
+static void show_machine_rows(PrefsState *state)
+{
+    const gboolean iigs = apple2session_machine_is_iigs(
+        apple2session_get_str(state->session, "machine", ""));
+    guint i;
+    for (i = 0; i < G_N_ELEMENTS(state->apple2_only); i++)
+        if (state->apple2_only[i])
+            gtk_widget_set_visible(state->apple2_only[i], !iigs);
+    if (state->iigs_only)
+        gtk_widget_set_visible(state->iigs_only, iigs);
+}
+
 static void combo_str_changed(GObject *row, GParamSpec *pspec,
                               gpointer user_data)
 {
@@ -96,6 +112,7 @@ static void combo_str_changed(GObject *row, GParamSpec *pspec,
         return;
     apple2session_set_str(b->state->session, b->key, b->names[sel]);
     mark_changed(b);
+    show_machine_rows(b->state);
 }
 
 /* Scanlines is a libretro core option (like machine/slot/video_mode), so it
@@ -532,6 +549,116 @@ OPTION_TABLE(apple2session_slot6_name, slot6)
 OPTION_TABLE(apple2session_slot7_name, slot7)
 OPTION_TABLE(apple2session_video_mode_name, video_mode)
 
+/* ---- the Apple IIgs ---- */
+
+static GtkWidget *iigs_combo(const char *title, const char *subtitle,
+                             GtkStringList *names, int sel, GCallback changed,
+                             PrefsState *state)
+{
+    GtkWidget *row = adw_combo_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
+    adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(names));
+    adw_combo_row_set_selected(ADW_COMBO_ROW(row), (guint)sel);
+    g_signal_connect(row, "notify::selected", changed, state);
+    g_object_unref(names);
+    return row;
+}
+
+static void iigs_speed_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
+{
+    (void)pspec;
+    apple2session_iigs_set_speed(((PrefsState *)user_data)->session,
+                                 (int)adw_combo_row_get_selected(ADW_COMBO_ROW(row)));
+}
+
+static void iigs_set_machine_int(PrefsState *state, const char *key, int def, int value)
+{
+    if (apple2session_get_int(state->session, key, def) == value)
+        return;
+    apple2session_set_int(state->session, key, value);
+    state->machine_dirty = TRUE;
+}
+
+static void iigs_memory_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
+{
+    (void)pspec;
+    iigs_set_machine_int(user_data, "iigs_memory", 8,
+                         apple2session_iigs_memory_size(
+                             (int)adw_combo_row_get_selected(ADW_COMBO_ROW(row))));
+}
+
+static void iigs_rom_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
+{
+    (void)pspec;
+    iigs_set_machine_int(user_data, "iigs_rom", 1,
+                         adw_combo_row_get_selected(ADW_COMBO_ROW(row)) == 1 ? 3 : 1);
+}
+
+static void iigs_boot_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
+{
+    (void)pspec;
+    iigs_set_machine_int(user_data, "iigs_hd_first", 0,
+                         (int)adw_combo_row_get_selected(ADW_COMBO_ROW(row)));
+}
+
+static void iigs_border_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
+{
+    (void)pspec;
+    apple2session_iigs_set_border(((PrefsState *)user_data)->session,
+                                  adw_switch_row_get_active(ADW_SWITCH_ROW(row)));
+}
+
+static GtkWidget *iigs_group(PrefsState *state)
+{
+    static const char *const boots[] = { "FujiNet", "Hard disk image", NULL };
+    AdwPreferencesGroup *group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+    apple2session *s = state->session;
+    GtkStringList *names;
+    GtkWidget *row;
+    const char *name;
+    int i, sel = 0;
+
+    adw_preferences_group_set_title(group, "Apple IIgs");
+    adw_preferences_group_set_description(
+        group, "Speed and Border apply at once. Its disk drives are in the main menu.");
+
+    names = gtk_string_list_new(NULL);
+    for (i = 0; (name = apple2session_iigs_speed_name(i)); i++)
+        gtk_string_list_append(names, name);
+    adw_preferences_group_add(group, iigs_combo("Speed", "", names,
+        apple2session_iigs_speed(s), G_CALLBACK(iigs_speed_changed), state));
+
+    names = gtk_string_list_new(NULL);
+    for (i = 0; (name = apple2session_iigs_memory_name(i)); i++) {
+        gtk_string_list_append(names, name);
+        if (apple2session_iigs_memory_size(i) == apple2session_get_int(s, "iigs_memory", 8))
+            sel = i;
+    }
+    adw_preferences_group_add(group, iigs_combo("Expansion memory",
+        "On top of what the machine has built in", names, sel,
+        G_CALLBACK(iigs_memory_changed), state));
+
+    names = gtk_string_list_new(NULL);
+    for (i = 0; (name = apple2session_iigs_rom_name(s, i)); i++)
+        gtk_string_list_append(names, name);
+    adw_preferences_group_add(group, iigs_combo("ROM version", "", names,
+        apple2session_get_int(s, "iigs_rom", 1) == 3, G_CALLBACK(iigs_rom_changed), state));
+
+    adw_preferences_group_add(group, iigs_combo("Start from",
+        "Which of the slot 7 disks comes first", gtk_string_list_new(boots),
+        apple2session_get_int(s, "iigs_hd_first", 0) != 0,
+        G_CALLBACK(iigs_boot_changed), state));
+
+    row = adw_switch_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Border");
+    adw_switch_row_set_active(ADW_SWITCH_ROW(row),
+                              apple2session_get_int(s, "iigs_border", 0));
+    g_signal_connect(row, "notify::active", G_CALLBACK(iigs_border_changed), state);
+    adw_preferences_group_add(group, row);
+    return GTK_WIDGET(group);
+}
+
 void apple2_prefs_show(Apple2Window *parent, apple2session *session,
                        void (*display_changed)(Apple2Window *parent))
 {
@@ -561,10 +688,12 @@ void apple2_prefs_show(Apple2Window *parent, apple2session *session,
     adw_preferences_group_add(
         machine, combo_row_str(state, "Model", "machine", machine_table(),
                                apple2session_machine_name(0)));
-    adw_preferences_group_add(
-        machine, combo_row_str(state, "Video", "video_mode",
-                               video_mode_table(),
-                               apple2session_video_mode_name(0)));
+    state->apple2_only[0] = combo_row_str(state, "Video", "video_mode",
+                                          video_mode_table(),
+                                          apple2session_video_mode_name(0));
+    adw_preferences_group_add(machine, state->apple2_only[0]);
+    state->apple2_only[1] = GTK_WIDGET(slots);
+    state->iigs_only = iigs_group(state);
 
     adw_preferences_group_set_title(slots, "Slots");
     adw_preferences_group_set_description(
@@ -619,6 +748,8 @@ void apple2_prefs_show(Apple2Window *parent, apple2session *session,
     adw_preferences_page_set_icon_name(page, "applications-games-symbolic");
     adw_preferences_page_add(page, machine);
     adw_preferences_page_add(page, slots);
+    adw_preferences_page_add(page, ADW_PREFERENCES_GROUP(state->iigs_only));
+    show_machine_rows(state);
     adw_preferences_page_add(page, fujinet);
     adw_preferences_page_add(page, display);
     adw_preferences_dialog_add(dialog, page);

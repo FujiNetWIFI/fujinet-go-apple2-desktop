@@ -93,7 +93,7 @@ int main(void)
     {
         int count;
         float wide, high;
-        const apple2_keycap *caps = apple2session_keyboard_layout(&count, &wide, &high);
+        const apple2_keycap *caps = apple2session_keyboard_layout(s, &count, &wide, &high);
         for (int idx = 0; idx < count; idx++) {
             if (caps[idx].kind == APPLE2_KEYCAP_RESET) continue;
             apple2session_keyboard_press(s, idx, 1);

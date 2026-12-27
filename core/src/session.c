@@ -26,13 +26,11 @@
 #include "bindings.h"
 #include "compat.h"
 #include "gamepad_sdl.h"
+#include "iigs_host.h"
 #include "input.h"
+#include "machine.h"
 #include "session_internal.h"
 #include "sptrace.h"
-
-/* Core options are registered by AppleWin's retroregistry.cpp under this
- * prefix ("applewin_machine", "applewin_slot7", ...). */
-#define OPT_PREFIX "applewin_"
 
 /****************************************************************************/
 /** Small helpers                                                          **/
@@ -67,14 +65,15 @@ static void core_log_sink(int level, const char *msg, void *user)
 /** Core option tables                                                     **/
 /****************************************************************************/
 
-/* Exactly the labels AppleWin's retroregistry.cpp registers -- the core
+/* Except for the IIgs, which is not AppleWin's:
+ * exactly the labels its retroregistry.cpp registers -- the core
  * matches on the string, so a typo here silently falls back to the option's
  * first value. */
 static const char *const k_machines[] = {
     "Enhanced Apple //e", "Apple ][ (Original)", "Apple ][+",
     "Apple ][ J-Plus",    "Apple //e",           "Pravets 82",
     "Pravets 8M",         "Pravets 8A",          "Base64A",
-    "TK3000 //e",         NULL
+    "TK3000 //e",         APPLE2_MACHINE_IIGS,   NULL
 };
 static const char *const k_slot3[] = { "Empty", "Video HD", NULL };
 static const char *const k_slot4[] = { "Empty", "Mockingboard", "Mouse",
@@ -157,6 +156,184 @@ static void adopt_opt(apple2session *s, char *dst, const char *const *tab,
 }
 
 /****************************************************************************/
+/** The IIgs's settings                                                    **/
+/****************************************************************************/
+
+static const char *const k_iigs_speeds[] = {
+    "1 MHz", "2.8 MHz (normal)", "8 MHz (Zip)", "16 MHz (Zip)", "32 MHz (Zip)",
+    "64 MHz (Zip)", "128 MHz (Zip)", "Unlimited", NULL
+};
+static const char *const k_iigs_drive_keys[APPLE2_IIGS_DRIVES] = {
+    "iigs_disk_35_1", "iigs_disk_35_2", "iigs_disk_525_1", "iigs_disk_525_2",
+    "iigs_disk_hd_1", "iigs_disk_hd_2"
+};
+static const char *const k_iigs_drives[] = {
+    "3.5\" drive 1", "3.5\" drive 2", "5.25\" drive 1", "5.25\" drive 2",
+    "Hard disk 1", "Hard disk 2", NULL
+};
+
+int apple2session_machine_is_iigs(const char *machine)
+{
+    return machine && strcmp(machine, APPLE2_MACHINE_IIGS) == 0;
+}
+
+int apple2session_is_iigs(const apple2session *s)
+{
+    return s->running && s->mach == &machine_iigs;
+}
+
+const char *apple2session_iigs_speed_name(int idx) { return table_at(k_iigs_speeds, idx); }
+const char *apple2session_iigs_drive_name(int idx) { return table_at(k_iigs_drives, idx); }
+
+int apple2session_iigs_drive_is_hd(int idx) { return idx == 4 || idx == 5; }
+
+int apple2session_iigs_memory_size(int idx)
+{
+    int i;
+    for (i = 0; iigshost_memory_sizes[i] >= 0; i++)
+        if (i == idx) return iigshost_memory_sizes[i];
+    return -1;
+}
+
+const char *apple2session_iigs_memory_name(int idx)
+{
+    static char names[16][24];
+    const int mb = apple2session_iigs_memory_size(idx);
+    if (mb < 0 || idx >= 16) return NULL;
+    if (mb == 0) return "None";
+    snprintf(names[idx], sizeof names[idx], "%d MB%s", mb,
+             apple2session_iigs_memory_size(idx + 1) < 0 ? " (maximum)" : "");
+    return names[idx];
+}
+
+const char *apple2session_iigs_rom_name(apple2session *s, int idx)
+{
+    if (idx == 0)
+        return apple2session_iigs_has_rom(s, 1) ? "ROM 01" : "ROM 01 (not imported)";
+    if (idx == 1)
+        return apple2session_iigs_has_rom(s, 3) ? "ROM 03" : "ROM 03 (not imported)";
+    return NULL;
+}
+
+int apple2session_iigs_has_rom(apple2session *s, int version)
+{
+    size_t size;
+    return iigs_rom_find(s, version, &size) != NULL;
+}
+
+static int clamped(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static void iigs_defaults(apple2session *s, apple2session_iigs_opts *o)
+{
+    int i;
+    o->rom = apple2session_get_int(s, "iigs_rom", 1) == 3 ? 3 : 1;
+    o->memory_mb = clamped(apple2session_get_int(s, "iigs_memory", 8), 0, 14);
+    o->speed = clamped(apple2session_get_int(s, "iigs_speed", APPLE2_IIGS_SPEED_NORMAL),
+                       0, APPLE2_IIGS_SPEED_UNLIMITED);
+    o->border = apple2session_get_int(s, "iigs_border", 0) != 0;
+    o->hd_first = apple2session_get_int(s, "iigs_hd_first", 0) != 0;
+    for (i = 0; i < APPLE2_IIGS_DRIVES; i++)
+        o->disk[i] = apple2session_get_str(s, k_iigs_drive_keys[i], "");
+}
+
+/* Own copies, as for the options above. A caller that filled in nothing gets a
+ * working machine: ROM 0 is not a ROM. */
+static void iigs_adopt(apple2session *s, const apple2session_iigs_opts *o)
+{
+    int i;
+    if (o->rom != 1 && o->rom != 3) {
+        memset(&s->iigs, 0, sizeof s->iigs);
+        s->iigs.rom = 1;
+        s->iigs.memory_mb = 8;
+        s->iigs.speed = APPLE2_IIGS_SPEED_NORMAL;
+        return;
+    }
+    s->iigs.rom = o->rom;
+    s->iigs.memory_mb = clamped(o->memory_mb, 0, 14);
+    s->iigs.speed = clamped(o->speed, 0, APPLE2_IIGS_SPEED_UNLIMITED);
+    s->iigs.border = o->border != 0;
+    s->iigs.hd_first = o->hd_first != 0;
+    for (i = 0; i < APPLE2_IIGS_DRIVES; i++)
+        if (o->disk[i] != s->iigs.disk[i])
+            snprintf(s->iigs.disk[i], sizeof s->iigs.disk[i], "%s",
+                     o->disk[i] ? o->disk[i] : "");
+}
+
+void apple2session_iigs_set_speed(apple2session *s, int speed)
+{
+    speed = clamped(speed, 0, APPLE2_IIGS_SPEED_UNLIMITED);
+    apple2session_set_int(s, "iigs_speed", speed);
+    s->iigs.speed = speed;
+    if (apple2session_is_iigs(s)) iigshost_set_speed((iigshost_speed)speed);
+}
+
+int apple2session_iigs_speed(apple2session *s)
+{
+    return clamped(apple2session_get_int(s, "iigs_speed", APPLE2_IIGS_SPEED_NORMAL),
+                   0, APPLE2_IIGS_SPEED_UNLIMITED);
+}
+
+void apple2session_iigs_set_border(apple2session *s, int on)
+{
+    apple2session_set_int(s, "iigs_border", on != 0);
+    s->iigs.border = on != 0;
+    if (apple2session_is_iigs(s)) iigshost_set_border(on);
+}
+
+double apple2session_iigs_mhz(const apple2session *s)
+{
+    return apple2session_is_iigs(s) ? iigshost_effective_mhz() : 0;
+}
+
+const char *apple2session_iigs_disk(apple2session *s, int drive)
+{
+    if (drive < 0 || drive >= APPLE2_IIGS_DRIVES) return "";
+    return apple2session_get_str(s, k_iigs_drive_keys[drive], "");
+}
+
+int apple2session_iigs_set_disk(apple2session *s, int drive, const char *path)
+{
+    if (drive < 0 || drive >= APPLE2_IIGS_DRIVES) return -1;
+    if (!path) path = "";
+    if (*path) {
+        FILE *f = fopen(path, "rb");
+        if (!f) {
+            session_set_error(s, "Cannot open %s", path);
+            return -1;
+        }
+        fclose(f);
+    }
+    apple2session_set_str(s, k_iigs_drive_keys[drive], path);
+    /* The emulator thread owns the drives: it takes this between frames. */
+    pthread_mutex_lock(&s->iigs_disk_mtx);
+    snprintf(s->iigs.disk[drive], sizeof s->iigs.disk[drive], "%s", path);
+    s->iigs_disk_pending |= 1u << drive;
+    pthread_mutex_unlock(&s->iigs_disk_mtx);
+    return 0;
+}
+
+static void iigs_apply_disks(apple2session *s)
+{
+    char path[APPLE2_PATH_MAX];
+    int i;
+    for (i = 0; i < APPLE2_IIGS_DRIVES; i++) {
+        int pending;
+        pthread_mutex_lock(&s->iigs_disk_mtx);
+        pending = (s->iigs_disk_pending >> i) & 1;
+        s->iigs_disk_pending &= ~(1u << i);
+        snprintf(path, sizeof path, "%s", s->iigs.disk[i]);
+        pthread_mutex_unlock(&s->iigs_disk_mtx);
+        if (pending && !iigshost_set_disk((iigshost_drive)i, path))
+            fprintf(stderr, "apple2session: %s is not a disk image the IIgs can use\n", path);
+    }
+}
+
+void apple2session_mouse(apple2session *s, int dx, int dy, int button)
+{
+    if (apple2session_is_iigs(s)) iigshost_mouse(dx, dy, button);
+}
+
+/****************************************************************************/
 /** Vsync phase-lock (ticks fed by the frontends)                          **/
 /****************************************************************************/
 
@@ -217,9 +394,9 @@ static void on_core_frame(const uint32_t *px, int w, int h, void *user)
 
     if (w <= 0 || h <= 0) return;
     if (w > APPLE2SESSION_FB_MAX_WIDTH || h > APPLE2SESSION_FB_MAX_HEIGHT) {
-        /* Should be impossible -- the core's largest mode is VidHD's 640x400
-         * -- but clamping beats scribbling past the buffer if AppleWin ever
-         * grows a bigger one. */
+        /* Should be impossible (the IIgs with its border is the largest), but
+         * dropping beats scribbling past the buffer if a core ever grows a
+         * bigger one. */
         fprintf(stderr, "apple2session: dropping oversized %dx%d frame "
                         "(max %dx%d)\n",
                 w, h, APPLE2SESSION_FB_MAX_WIDTH, APPLE2SESSION_FB_MAX_HEIGHT);
@@ -286,6 +463,7 @@ int apple2session_copy_frame(apple2session *s, uint32_t *dst,
 static void *emu_thread_main(void *arg)
 {
     apple2session *s = arg;
+    const machine_ops *const mach = s->mach;
     long next_us;
     long frame_us;
     long link_deadline_us;
@@ -294,53 +472,16 @@ static void *emu_thread_main(void *arg)
     apple2_thread_setname("apple2-emu");
     apple_realtime_begin(1e9 / 60.0);   /* a real-time slot on macOS; a no-op elsewhere */
 
-    /* Core options must be pushed before the core loads: it reads them at
-     * load time, and SET_VARIABLES deliberately will not clobber a key that
-     * is already present. */
-    apple2host_set_variable(OPT_PREFIX "machine", s->opt_machine);
-    apple2host_set_variable(OPT_PREFIX "slot3", s->opt_slot3);
-    apple2host_set_variable(OPT_PREFIX "slot4", s->opt_slot4);
-    apple2host_set_variable(OPT_PREFIX "slot5", s->opt_slot5);
-    apple2host_set_variable(OPT_PREFIX "slot6", s->opt_slot6);
-    apple2host_set_variable(OPT_PREFIX "slot7", s->opt_slot7);
-    apple2host_set_variable(OPT_PREFIX "video_mode", s->opt_video_mode);
-    apple2host_set_variable(OPT_PREFIX "video_style", s->opt_video_style);
-
-    /* Where the card's listener binds: the card binds it as it is inserted,
-     * during core_start. */
-    apple2host_set_slip_listener(s->slip_host, s->slip_port);
-
-    /* Tell the external ROM loader where to look. Only a
-     * WITH_APPLE_ROMS=OFF build reads this; setting it always keeps the two
-     * configurations behaving the same from the session's point of view. */
-    apple2_setenv("APPLE2_ROM_DIR", s->roms_dir);
-
-    apple2host_set_log_sink(core_log_sink, s);
-    apple2host_set_frame_sink(on_core_frame, s);
+    mach->set_log_sink(core_log_sink, s);
+    mach->set_frame_sink(on_core_frame, s);
     /* Before the core starts: inserting the card starts its Listener, whose
      * INIT scan is the first thing FujiNet sees. */
     apple2host_set_sp_trace(on_sp_packet, s);
 
     {
-        int ok = apple2host_core_start();
+        int ok = mach->start(s);
         if (!ok) {
-#ifndef APPLE2_ROMS_EMBEDDED
-            /* This build doesn't carry Apple's copyrighted ROMs (see
-             * COMPLIANCE.md) -- by far the most likely reason the core just
-             * failed to start is that none have been imported yet. Say so
-             * instead of the generic message: the alternative is a black
-             * window with no clue why. */
-            if (!roms_dir_has_any_rom(s->roms_dir))
-                session_set_error(s,
-                    "No Apple II ROM files found in %s.\n\n"
-                    "This build does not include Apple's copyrighted system "
-                    "ROMs. Use Media > Import System ROMs... to supply your "
-                    "own (or set APPLE2_ROM_DIR to point at a folder that "
-                    "already has them).", s->roms_dir);
-            else
-#endif
-                session_set_error(s, "the AppleWin core failed to start");
-            apple2host_set_frame_sink(NULL, NULL);
+            mach->set_frame_sink(NULL, NULL);
         }
         /* Publish the result either way: apple2session_start is blocked on
          * this, and a failed core must not leave it waiting. By the time
@@ -364,7 +505,7 @@ static void *emu_thread_main(void *arg)
     /* Pace from what the core actually declares rather than a hard-coded
      * constant, so a core change (or a PAL-rate machine) is picked up. */
     {
-        double fps = apple2host_frame_rate();
+        double fps = mach->frame_rate();
         if (!(fps > 1.0)) fps = 60.0;
         frame_us = (long)(1000000.0 / fps + 0.5);
     }
@@ -378,15 +519,18 @@ static void *emu_thread_main(void *arg)
         if (req) {
             s->reset_request = 0;
             if (req == 2)
-                apple2host_power_cycle();
+                mach->power_cycle();
             else
-                apple2host_ctrl_reset();
+                mach->warm_reset();
         }
+
+        if (mach == &machine_iigs && s->iigs_disk_pending)
+            iigs_apply_disks(s);
 
         if (s->dbg_engaged)
             apple2debug_session_frame(s);
         else
-            apple2host_core_run_frame();
+            mach->run_frame();
         __atomic_fetch_add(&s->frames_run, 1, __ATOMIC_RELAXED);
 
         /* An external FujiNet connects whenever it likes. The built-in one is
@@ -395,7 +539,7 @@ static void *emu_thread_main(void *arg)
          * the device. A FujiNet that turns up later leaves the machine alone
          * (it would wipe what the user is doing): Reset boots it. */
         if (s->link_reboot) {
-            if (apple2host_fujinet_devices() > 0) {
+            if (mach->fujinet_devices() > 0) {
                 s->link_reboot = 0;
                 s->reset_request = 2;
             } else if (read_timer_us() > link_deadline_us) {
@@ -445,9 +589,9 @@ static void *emu_thread_main(void *arg)
     /* The engine lets go of the core before it is torn down. */
     if (s->debugger)
         apple2debug_core_gone(s->debugger);
-    apple2host_core_stop();
+    mach->stop();
     /* Drop the sink before the session's frame buffer can go away. */
-    apple2host_set_frame_sink(NULL, NULL);
+    mach->set_frame_sink(NULL, NULL);
     s->running = 0;
     return NULL;
 }
@@ -484,6 +628,8 @@ apple2session *apple2session_new(const apple2session_paths *paths)
     pthread_mutex_init(&s->vs_mtx, NULL);
     pthread_mutex_init(&s->start_mtx, NULL);
     pthread_mutex_init(&s->sysact_mtx, NULL);
+    pthread_mutex_init(&s->iigs_disk_mtx, NULL);
+    s->mach = &machine_applewin;
     apple2_cond_init_monotonic(&s->vs_cv);
     apple2_cond_init_monotonic(&s->start_cv);
 
@@ -509,6 +655,7 @@ void apple2session_free(apple2session *s)
     pthread_mutex_destroy(&s->vs_mtx);
     pthread_mutex_destroy(&s->start_mtx);
     pthread_mutex_destroy(&s->sysact_mtx);
+    pthread_mutex_destroy(&s->iigs_disk_mtx);
     pthread_cond_destroy(&s->vs_cv);
     pthread_cond_destroy(&s->start_cv);
     free(s->frame);
@@ -552,6 +699,7 @@ void apple2session_default_opts(apple2session *s,
     opts->slot6 = s->opt_slot6;
     opts->slot7 = s->opt_slot7;
     opts->video_mode = s->opt_video_mode;
+    iigs_defaults(s, &opts->iigs);
     opts->enable_fujinet = 1;
     opts->external_fujinet = apple2session_get_int(s, "fujinet_external", 0);
     opts->slip_listen = apple2session_get_str(s, "fujinet_external_addr", NULL);
@@ -608,9 +756,14 @@ int apple2session_start(apple2session *s, const apple2session_start_opts *opts)
     s->opts.slot6 = s->opt_slot6;
     s->opts.slot7 = s->opt_slot7;
     s->opts.video_mode = s->opt_video_mode;
+    iigs_adopt(s, &opts->iigs);
+    s->mach = apple2session_machine_is_iigs(s->opt_machine) ? &machine_iigs
+                                                            : &machine_applewin;
 
     s->stop_flag = 0;
     s->reset_request = 0;
+    s->iigs_disk_pending = 0;
+    s->last_error[0] = '\0';
     s->link_reboot = s->fujinet_external;
     s->frame_serial = 0;
     __atomic_store_n(&s->frames_run, 0, __ATOMIC_RELAXED);
@@ -715,6 +868,7 @@ void apple2session_stop(apple2session *s)
         pthread_mutex_unlock(&s->lifecycle_mtx);
         return;
     }
+    apple2session_keyboard_release(s);  /* while the caps are still this machine's */
     s->stop_flag = 1;
     if (s->debugger)
         apple2debug_resume_for_stop(s->debugger);
@@ -727,7 +881,7 @@ void apple2session_stop(apple2session *s)
     pthread_mutex_unlock(&s->vs_mtx);
     /* Unblock a fill_audio parked waiting for samples the stopped emulator
      * will never produce. */
-    apple2host_audio_set_active(0);
+    s->mach->audio_set_active(0);
     pthread_join(s->emu_thread, NULL);
     s->emu_thread_started = 0;
     audio_stop(s);
@@ -737,7 +891,7 @@ void apple2session_stop(apple2session *s)
     /* The Listener outlives the core (a process-wide singleton): nothing it
      * does may reach a session that is going away. */
     apple2host_set_sp_trace(NULL, NULL);
-    apple2host_audio_set_active(1);
+    s->mach->audio_set_active(1);
     s->fujinet_external = 0;
     s->link_reboot = 0;
     s->running = 0;
@@ -761,10 +915,6 @@ const char *apple2session_last_error(const apple2session *s)
 void apple2session_key(apple2session *s, int down, uint32_t keysym,
                        uint32_t unicode, int ctrl_down, int shift_down)
 {
-    unsigned keycode = 0;
-    uint32_t ch = 0;
-    uint16_t mods = 0;
-
     /* Alt, Meta and Super are the Open and Closed Apple keys: the core presses
      * the buttons itself; this is for the Controllers window's held lights. */
     switch (keysym) {
@@ -781,10 +931,7 @@ void apple2session_key(apple2session *s, int down, uint32_t keysym,
     }
 
     if (!s->running) return;
-    if (!apple2_key_from_event(keysym, unicode, ctrl_down, shift_down,
-                               &keycode, &ch, &mods))
-        return;
-    apple2host_inject_key(down, keycode, ch, mods);
+    s->mach->key(down, keysym, unicode, ctrl_down, shift_down);
 }
 
 void apple2session_paddle(apple2session *s, float x, float y)
@@ -794,16 +941,14 @@ void apple2session_paddle(apple2session *s, float x, float y)
     if (x > 1.0f) x = 1.0f;
     if (y < -1.0f) y = -1.0f;
     if (y > 1.0f) y = 1.0f;
-    apple2host_set_joystick_axis(0, 0, (int16_t)(x * 32767.0f));
-    apple2host_set_joystick_axis(0, 1, (int16_t)(y * 32767.0f));
+    s->mach->axis(0, (int16_t)(x * 32767.0f));
+    s->mach->axis(1, (int16_t)(y * 32767.0f));
 }
 
 void apple2session_paddle_button(apple2session *s, int button, int pressed)
 {
-    /* RETRO_DEVICE_ID_JOYPAD_A (8) is Apple button 0 / Open Apple;
-     * RETRO_DEVICE_ID_JOYPAD_B (0) is Apple button 1 / Closed Apple. */
     if (!s->running) return;
-    apple2host_set_joystick_button(0, button == 0 ? 8 : 0, pressed);
+    s->mach->button(button, pressed);
 }
 
 void apple2session_reset(apple2session *s, int mode)
@@ -904,7 +1049,7 @@ int apple2session_render_audio(apple2session *s, int16_t *out, int nsamples)
         memset(out, 0, (size_t)nsamples * sizeof(int16_t));
         return nsamples;
     }
-    apple2host_fill_audio(out, nsamples);
+    s->mach->fill_audio(out, nsamples);
     fujinet_mix_audio(s, out, nsamples, 44100);
     return nsamples;
 }
@@ -988,11 +1133,12 @@ int apple2session_parse_hostport(const char *text, char *host, int hostsz,
 int apple2session_fujinet_link(const apple2session *s)
 {
     return s->running && (s->fujinet_running || s->fujinet_external) &&
-           apple2host_fujinet_devices() > 0;
+           s->mach->fujinet_devices() > 0;
 }
 
 int apple2session_fujinet_slot(const apple2session *s)
 {
+    if (strcmp(s->opt_machine, APPLE2_MACHINE_IIGS) == 0) return 7;
     if (strcmp(s->opt_slot7, "FujiNet") == 0) return 7;
     if (strcmp(s->opt_slot5, "FujiNet") == 0) return 5;
     return 0;

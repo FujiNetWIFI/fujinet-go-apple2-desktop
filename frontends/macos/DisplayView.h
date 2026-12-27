@@ -14,5 +14,12 @@
 - (void)stop;
 - (void)setAspectMode:(int)mode;
 - (void)setSmooth:(BOOL)smooth;
+/* The mouse belongs to the IIgs: hidden and pinned, its movement sent to the
+ * machine. A click on the picture captures it (only a IIgs has one);
+ * Control+End, the middle button or the window losing the keyboard lets it go.
+ * onCaptureChanged says when. */
+- (void)setCaptured:(BOOL)on;
+- (BOOL)captured;
+@property (nonatomic, copy) void (^onCaptureChanged)(BOOL captured);
 
 @end

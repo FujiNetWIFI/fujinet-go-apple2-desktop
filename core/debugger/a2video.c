@@ -345,7 +345,7 @@ const char *apple2debug_view_name(int idx)
     return kNames[idx];
 }
 
-uint16_t apple2debug_view_base(apple2debug_view view)
+uint32_t apple2debug_view_base(apple2debug_view view)
 {
     switch (view) {
     case APPLE2VIEW_TEXT_1:
@@ -361,7 +361,7 @@ uint16_t apple2debug_view_base(apple2debug_view view)
 int apple2debug_render_view(apple2debug *d, apple2debug_view view,
                             uint32_t *dst)
 {
-    const uint16_t base = apple2debug_view_base(view);
+    const uint16_t base = (uint16_t)apple2debug_view_base(view);
 
     if (!d || !dst)
         return -1;
@@ -473,7 +473,7 @@ static void inspect_hires(apple2debug *d, uint16_t base, int page, int x,
 int apple2debug_view_inspect(apple2debug *d, apple2debug_view view, int x,
                              int y, apple2debug_pixel *out)
 {
-    const uint16_t base = apple2debug_view_base(view);
+    const uint16_t base = (uint16_t)apple2debug_view_base(view);
 
     if (!out)
         return -1;

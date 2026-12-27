@@ -250,7 +250,7 @@ void paddleTests(apple2session *sess, QWidget *win)
 int capIndex(const char *legend, int nth = 0)
 {
     int count = 0;
-    const apple2_keycap *caps = apple2session_keyboard_layout(&count, nullptr, nullptr);
+    const apple2_keycap *caps = apple2session_keyboard_layout(nullptr, &count, nullptr, nullptr);
     for (int idx = 0; idx < count; idx++)
         if (caps[idx].legend && std::strcmp(caps[idx].legend, legend) == 0 && nth-- == 0) return idx;
     return -1;
@@ -259,7 +259,7 @@ int capIndex(const char *legend, int nth = 0)
 QPoint capCentre(int idx)
 {
     int count = 0;
-    const apple2_keycap *caps = apple2session_keyboard_layout(&count, nullptr, nullptr);
+    const apple2_keycap *caps = apple2session_keyboard_layout(nullptr, &count, nullptr, nullptr);
     return QPoint(int(kMargin + (caps[idx].xpos + caps[idx].width / 2) * kUnit),
                   int(kMargin + (caps[idx].ypos + caps[idx].height / 2) * kUnit));
 }
@@ -267,7 +267,7 @@ QPoint capCentre(int idx)
 int firstOfKind(int kind, uint32_t keysym)
 {
     int count = 0;
-    const apple2_keycap *caps = apple2session_keyboard_layout(&count, nullptr, nullptr);
+    const apple2_keycap *caps = apple2session_keyboard_layout(nullptr, &count, nullptr, nullptr);
     for (int idx = 0; idx < count; idx++)
         if (caps[idx].kind == kind && caps[idx].keysym == keysym) return idx;
     return -1;

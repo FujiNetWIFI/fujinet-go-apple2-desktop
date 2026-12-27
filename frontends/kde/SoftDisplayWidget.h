@@ -15,6 +15,7 @@
 
 #include "DisplayView.h"
 #include "FrameFeed.h"
+#include "MouseGrab.h"
 #include "apple2session.h"
 
 class SoftDisplayWidget : public QWidget, public DisplayView {
@@ -26,6 +27,7 @@ public:
     QWidget *widget() override { return this; }
     void setAspectMode(int mode) override;
     void setSmooth(bool smooth) override;
+    MouseGrab &mouse() override { return m_mouse; }
 
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -35,6 +37,10 @@ protected:
     bool event(QEvent *e) override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *e) override { m_mouse.move(e); }
+    void mousePressEvent(QMouseEvent *e) override { setFocus(); m_mouse.press(e); }
+    void mouseReleaseEvent(QMouseEvent *e) override { m_mouse.release(e); }
+    void leaveEvent(QEvent *) override { m_mouse.leave(); }
     bool focusNextPrevChild(bool) override { return false; }
 
 private:
@@ -43,6 +49,7 @@ private:
 
     apple2session *m_session;
     FrameFeed *m_feed;
+    MouseGrab m_mouse{ m_session, this };
     std::vector<uint32_t> m_frame;   /* straight from copy_frame, largest geometry */
     uint64_t m_serial = 0;
     int m_fbW = 0;

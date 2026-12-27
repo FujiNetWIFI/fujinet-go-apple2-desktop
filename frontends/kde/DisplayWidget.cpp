@@ -84,7 +84,17 @@ bool DisplayWidget::event(QEvent *e)
     return QRhiWidget::event(e);
 }
 
-void DisplayWidget::keyPressEvent(QKeyEvent *event) { keyforward::keyPress(m_session, event); }
+void DisplayWidget::keyPressEvent(QKeyEvent *event)
+{
+    /* Ctrl+End lets the IIgs's mouse go */
+    if (event->key() == Qt::Key_End && event->modifiers().testFlag(Qt::ControlModifier) &&
+        m_mouse.captured()) {
+        m_mouse.setCaptured(false);
+        event->accept();
+        return;
+    }
+    keyforward::keyPress(m_session, event);
+}
 void DisplayWidget::keyReleaseEvent(QKeyEvent *event) { keyforward::keyRelease(m_session, event); }
 
 /* ---- frames ---------------------------------------------------------------- */

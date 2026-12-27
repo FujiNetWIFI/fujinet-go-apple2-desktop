@@ -18,6 +18,8 @@ void apple2_display_destroy(void);
 /* aspect: 0 TV (4:3), 1 square pixels, 2 integer scale; smooth: bilinear
  * (else sharp pixels). Safe from any thread. */
 void apple2_display_set_options(int aspect, int smooth);
+/* Where the picture is inside the display window. */
+RECT apple2_display_shown_rect(void);
 /* "Direct3D 11", "Direct3D 11 (WARP)" or "GDI": what is drawing. */
 const char *apple2_display_renderer(void);
 

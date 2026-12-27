@@ -28,9 +28,9 @@ static int eval_addr(apple2debug *d, const char *text, size_t len, long *out)
     if (!len || len >= sizeof buf) return 0;
     memcpy(buf, text, len);
     buf[len] = '\0';
-    /* A bare 1-4 digit token is hex here (memory fields have always taken
-     * "C000"), unless it names a label. */
-    if (len <= 4) {
+    /* A bare token of up to 4 digits (6 on the IIgs) is hex here (memory
+     * fields have always taken "C000"), unless it names a label. */
+    if (len <= (size_t)apple2debug_addr_digits(d)) {
         size_t i;
         for (i = 0; i < len && hexdigit(buf[i]); i++) ;
         if (i == len && apple2debug_label_address(d, buf) < 0) {
@@ -40,7 +40,7 @@ static int eval_addr(apple2debug *d, const char *text, size_t len, long *out)
     }
     if (apple2debug_eval(d, buf, out, err, sizeof err) != 0)
         return 0;
-    *out &= 0xFFFF;
+    *out &= (long)apple2debug_addr_mask(d);
     return 1;
 }
 
@@ -53,8 +53,8 @@ static int plain(const char *t, size_t len)
     return 1;
 }
 
-int apple2sym_parse_range(apple2debug *d, const char *text, uint16_t *lo,
-                         uint16_t *hi)
+int apple2sym_parse_range(apple2debug *d, const char *text, uint32_t *lo,
+                         uint32_t *hi)
 {
     const char *dots, *p;
     size_t len;
@@ -87,13 +87,13 @@ int apple2sym_parse_range(apple2debug *d, const char *text, uint16_t *lo,
         }
     }
     if (a > b) { long x = a; a = b; b = x; }
-    *lo = (uint16_t)a;
-    *hi = (uint16_t)b;
+    *lo = (uint32_t)a;
+    *hi = (uint32_t)b;
     return 1;
 }
 
 int apple2sym_parse_range_bank(apple2debug *d, const char *text, int *bank,
-                               uint16_t *lo, uint16_t *hi)
+                               uint32_t *lo, uint32_t *hi)
 {
     int len = 0, b;
 
@@ -186,8 +186,8 @@ unsigned apple2watch_generation(void)
     return g;
 }
 
-int apple2watch_range_bank(apple2debug *d, int index, int *bank, uint16_t *lo,
-                           uint16_t *hi)
+int apple2watch_range_bank(apple2debug *d, int index, int *bank, uint32_t *lo,
+                           uint32_t *hi)
 {
     char text[96];
     const char *t = apple2watch_text(index);
@@ -198,7 +198,7 @@ int apple2watch_range_bank(apple2debug *d, int index, int *bank, uint16_t *lo,
     return apple2sym_parse_range_bank(d, text, bank, lo, hi);
 }
 
-int apple2watch_range(apple2debug *d, int index, uint16_t *lo, uint16_t *hi)
+int apple2watch_range(apple2debug *d, int index, uint32_t *lo, uint32_t *hi)
 {
     return apple2watch_range_bank(d, index, NULL, lo, hi);
 }
@@ -206,9 +206,9 @@ int apple2watch_range(apple2debug *d, int index, uint16_t *lo, uint16_t *hi)
 int apple2watch_format(apple2debug *d, int index, char *dst, int dstsz)
 {
     char text[96], name[48] = "";
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     const char *t = apple2watch_text(index);
-    int n = 0, i, bank = APPLE2_BANK_CURRENT;
+    int n = 0, i, w, bank = APPLE2_BANK_CURRENT;
     const char *pre;
 
     if (!dst || dstsz <= 0) return 0;
@@ -219,8 +219,9 @@ int apple2watch_format(apple2debug *d, int index, char *dst, int dstsz)
         return snprintf(dst, (size_t)dstsz, "%-14s ?", text);
     pre = apple2debug_bank_prefix(bank);
     apple2debug_address_label(d, lo, name, sizeof name);
-    n = snprintf(dst, (size_t)dstsz, "%-14s %s%s$%04X", text, pre ? pre : "",
-                 pre && *pre ? ":" : "", lo);
+    w = bank ? 4 : apple2debug_addr_digits(d);
+    n = snprintf(dst, (size_t)dstsz, "%-14s %s%s$%0*X", text, pre ? pre : "",
+                 pre && *pre ? ":" : "", w, lo);
     if (n >= dstsz) return dstsz - 1;
     if (!apple2debug_is_stopped(d))
         return n + snprintf(dst + n, (size_t)(dstsz - n), "  -");
@@ -230,10 +231,10 @@ int apple2watch_format(apple2debug *d, int index, char *dst, int dstsz)
             return n + snprintf(dst + n, (size_t)(dstsz - n), "  -");
         return n + snprintf(dst + n, (size_t)(dstsz - n), "  $%02X (%u)", b, b);
     }
-    n += snprintf(dst + n, (size_t)(dstsz - n), "-$%04X ", hi);
+    n += snprintf(dst + n, (size_t)(dstsz - n), "-$%0*X ", w, hi);
     for (i = 0; i < 8 && lo + i <= hi && n < dstsz - 4; i++) {
         uint8_t b = 0;
-        apple2debug_read_bank(d, bank, (uint16_t)(lo + i), &b, 1);
+        apple2debug_read_bank(d, bank, (uint32_t)(lo + i), &b, 1);
         n += snprintf(dst + n, (size_t)(dstsz - n), " %02X", b);
     }
     if (hi - lo >= 8 && n < dstsz - 4)
@@ -294,7 +295,7 @@ int apple2bp_describe(apple2debug *d, const apple2debug_breakpoint *b, char *dst
         { APPLE2DEBUG_BP_WRITE, "Write" },
     };
     char ty[32] = "", lab[48] = "";
-    int n, i;
+    int n, i, w = apple2debug_addr_digits(d);
 
     if (!dst || dstsz <= 0) return 0;
     dst[0] = '\0';
@@ -306,11 +307,11 @@ int apple2bp_describe(apple2debug *d, const apple2debug_breakpoint *b, char *dst
         }
     apple2debug_address_label(d, b->start, lab, sizeof lab);
     if (b->start == b->end)
-        n = snprintf(dst, (size_t)dstsz, "%s  $%04X", ty,
-                     b->start);
+        n = snprintf(dst, (size_t)dstsz, "%s  $%0*X", ty,
+                     w, b->start);
     else
-        n = snprintf(dst, (size_t)dstsz, "%s  $%04X-$%04X",
-                     ty, b->start, b->end);
+        n = snprintf(dst, (size_t)dstsz, "%s  $%0*X-$%0*X",
+                     ty, w, b->start, w, b->end);
     if (n < dstsz && lab[0])
         n += snprintf(dst + n, (size_t)(dstsz - n), " (%s)", lab);
     if (n < dstsz && b->condition[0])

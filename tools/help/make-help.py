@@ -50,6 +50,7 @@ SPAN_NAMES = ("TEXT", "BOLD", "ITALIC", "CODE", "KBD", "LINK", "CELL")
 KBD_MAC_FIXED = {
     "Ctrl+,": "⌘,",
     "Ctrl+Shift+H": "⌘?",
+    "Ctrl+End": "⌃End",         # the control key there too
     "Shift+F8": "⇧F8",
     "Shift+F7": "⇧F7",
 }

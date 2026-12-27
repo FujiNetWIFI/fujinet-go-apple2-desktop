@@ -513,6 +513,86 @@ def apply_all(root):
         ),
     ])
 
+    # -- 18: the Listener's device map, shared safely -------------------------
+    # The map is filled by the listener thread's INIT scan, emptied by each
+    # connection's read thread, and read by the emulator thread. The IIgs core
+    # polls it while the scan runs (its boot waits for FujiNet), so it needs a
+    # lock, and the count must stay 0 until the scan is over: a request sent
+    # into the middle of one would race it for the reply. Also wake every
+    # 200 ms, not 2 s, to see a stop (a machine switch waits for it), and give
+    # up waiting for a connection that will not be used.
+    patch(root, "source/devrelay/service/Listener.h", [
+        (
+            "\tstd::map<uint8_t, ConnectionInfo> connection_info_map_;\n",
+            "\tstd::map<uint8_t, ConnectionInfo> connection_info_map_;\n"
+            "\t// [fujinet-go-apple2-desktop] guards the map; scanning_: an INIT scan runs\n"
+            "\tmutable std::mutex map_mutex_;\n"
+            "\tstd::atomic<bool> scanning_{false};\n",
+        ),
+        ("\tbool is_listening_;\n", "\tstd::atomic<bool> is_listening_;\n"),
+        ("#include <cstdint>\n#include <functional>", "#include <atomic>\n#include <cstdint>\n#include <functional>"),
+    ])
+    patch(root, "source/devrelay/service/Listener.cpp", [
+        (
+            "{ connection_info_map_[host_id] = info; }",
+            "\n{\n\tstd::lock_guard<std::mutex> lock(map_mutex_);\n\tconnection_info_map_[host_id] = info;\n}",
+        ),
+        (
+            "{ return static_cast<uint8_t>(connection_info_map_.size()); }",
+            "\n{\n\tif (scanning_) return 0;\n\tstd::lock_guard<std::mutex> lock(map_mutex_);\n"
+            "\treturn static_cast<uint8_t>(connection_info_map_.size());\n}",
+        ),
+        (
+            "\t\ttimeout.tv_sec = 2;\n\t\ttimeout.tv_usec = 0;\n",
+            "\t\ttimeout.tv_sec = 0;\n\t\ttimeout.tv_usec = 200000;\n",
+        ),
+        (
+            "\t\tcreate_connection(new_socket);\n",
+            "\t\tscanning_ = true;\n\t\tcreate_connection(new_socket);\n\t\tscanning_ = false;\n",
+        ),
+        (
+            "\twhile (!conn->is_connected())\n\t{\n",
+            "\twhile (!conn->is_connected())\n\t{\n"
+            "\t\tif (!is_listening_) return;\n"
+            "\t\tstd::this_thread::sleep_for(std::chrono::milliseconds(1));\n",
+        ),
+        (
+            "\t\twhile (connection_info_map_.find(host_id) != connection_info_map_.end())\n"
+            "\t\t{\n\t\t\thost_id++;\n\t\t}\n",
+            "\t\t{\n\t\t\tstd::lock_guard<std::mutex> lock(map_mutex_);\n"
+            "\t\t\twhile (connection_info_map_.find(host_id) != connection_info_map_.end())\n"
+            "\t\t\t\thost_id++;\n\t\t}\n",
+        ),
+        (
+            "\t\tfor (auto &pair : connection_info_map_)\n",
+            "\t\t// Each closing connection takes itself out of the map: walk a copy.\n"
+            "\t\tstd::map<uint8_t, ConnectionInfo> closing;\n"
+            "\t\t{\n\t\t\tstd::lock_guard<std::mutex> lock(map_mutex_);\n"
+            "\t\t\tclosing = connection_info_map_;\n\t\t}\n"
+            "\t\tfor (auto &pair : closing)\n",
+        ),
+        (
+            "\tconnection_info_map_.clear();\n",
+            "\t{\n\t\tstd::lock_guard<std::mutex> lock(map_mutex_);\n"
+            "\t\tconnection_info_map_.clear();\n\t}\n",
+        ),
+        (
+            "\tstd::pair<uint8_t, std::shared_ptr<Connection>> result;\n\n",
+            "\tstd::pair<uint8_t, std::shared_ptr<Connection>> result;\n\n"
+            "\tstd::lock_guard<std::mutex> lock(map_mutex_);\n",
+        ),
+        (
+            "\tstd::vector<std::pair<uint8_t, Connection *>> connections;\n",
+            "\tstd::vector<std::pair<uint8_t, Connection *>> connections;\n"
+            "\tstd::lock_guard<std::mutex> lock(map_mutex_);\n",
+        ),
+        (
+            "void Listener::connection_closed(Connection *connection)\n{\n",
+            "void Listener::connection_closed(Connection *connection)\n{\n"
+            "\tstd::lock_guard<std::mutex> lock(map_mutex_);\n",
+        ),
+    ])
+
 
 def main():
     # cmake/StageAppleWin.cmake hashes this file into .source-info (with

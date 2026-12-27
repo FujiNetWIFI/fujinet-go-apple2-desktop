@@ -11,7 +11,7 @@ spoverslip.bin is expected to be present -- it is the SmartPort-over-SLIP card
 firmware from the FujiNetWIFI AppleWin fork, not Apple's, and FujiNet does not
 work without it.
 
-usage: no_embedded_roms.py <binary> <applewin-resource-dir>
+usage: no_embedded_roms.py <binary> <rom-dir>...
 """
 
 import sys
@@ -51,17 +51,17 @@ def probe_bytes(data):
 
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) < 3:
         sys.exit(__doc__)
     binary = Path(sys.argv[1]).read_bytes()
-    resdir = Path(sys.argv[2])
+    resdirs = [Path(a) for a in sys.argv[2:]]
 
     checked = 0
     leaked = []
     missing_expected = []
     unprobeable = []
 
-    for f in sorted(resdir.iterdir()):
+    for f in sorted(f for d in resdirs for f in d.iterdir()):
         if not f.is_file() or f.suffix.lower() not in (".rom", ".bin"):
             continue
         data = f.read_bytes()
@@ -83,7 +83,7 @@ def main():
 
     if checked == 0:
         sys.exit("no_embedded_roms: no firmware images found in "
-                 f"{resdir} -- the test would pass vacuously")
+                 f"{resdirs} -- the test would pass vacuously")
 
     for name in leaked:
         print(f"FAIL: {name} is embedded in a WITH_APPLE_ROMS=OFF build")

@@ -50,6 +50,13 @@ static HWND g_hwnd;
 static HWND g_log_window;
 static HWND g_log_edit;
 static HMENU g_menu;
+static HMENU g_machine_menu, g_media_menu, g_disks_menu;
+
+/* the IIgs's mouse */
+static int g_captured, g_button, g_abs_have;
+static LONG g_abs_x, g_abs_y;
+static void set_captured(int on);
+static void clip_to_picture(void);
 
 #define IDT_MAIN   10   /* 50 ms: system actions from the pads and keys, hot-plug notices */
 #define NOTICE_MS  4000
@@ -75,6 +82,7 @@ static void layout_display(void)
         return;
     GetClientRect(g_hwnd, &rc);
     MoveWindow(g_display, 0, 0, rc.right, rc.bottom, TRUE);
+    if (g_captured) clip_to_picture();
 }
 
 /* ---- keyboard ------------------------------------------------------------
@@ -106,6 +114,13 @@ static int on_key(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case VK_F12:
         if (press) open_debugger();
         return 1;
+    case VK_END:
+        /* Ctrl+End lets the IIgs's mouse go */
+        if (press && g_captured && GetKeyState(VK_CONTROL) < 0) {
+            set_captured(0);
+            return 1;
+        }
+        /* fall through */
     default:
         /* Map mode, when armed, takes the key before the machine does */
         if (apple2_controllers_map_key(msg, wp, lp))
@@ -128,6 +143,7 @@ static void apply_display_settings(void)
 static void restart_session(void)
 {
     apple2session_start_opts opts;
+    set_captured(0);
     apple2session_stop(g_session);
     apple2session_default_opts(g_session, &opts);
     if (apple2session_start(g_session, &opts) != 0)
@@ -181,6 +197,85 @@ static void poll_gamepads(void)
         notice(text);
     apple2_controllers_window_refresh();
     apple2_prefs_gamepads_changed();
+}
+
+/* ---- the Apple IIgs's mouse -----------------------------------------------
+ * A click on the picture captures it: the pointer is hidden and kept inside
+ * the picture, and its movement comes from raw input. */
+
+static void clip_to_picture(void)
+{
+    RECT r = apple2_display_shown_rect();
+    if (r.right <= r.left || r.bottom <= r.top) GetClientRect(g_hwnd, &r);
+    MapWindowPoints(g_hwnd, NULL, (POINT *)&r, 2);
+    ClipCursor(&r);
+}
+
+static void set_captured(int on)
+{
+    RAWINPUTDEVICE rid;
+    on = on && apple2session_is_iigs(g_session);
+    if (on == g_captured) return;
+    g_captured = on;
+    g_abs_have = 0;
+    memset(&rid, 0, sizeof(rid));
+    rid.usUsagePage = 0x01;     /* generic desktop */
+    rid.usUsage = 0x02;         /* mouse */
+    if (on) {
+        rid.hwndTarget = g_hwnd;
+        RegisterRawInputDevices(&rid, 1, sizeof(rid));
+        clip_to_picture();
+        SetCursor(NULL);
+        notice("Mouse captured: Ctrl+End or the middle button lets it go");
+    } else {
+        rid.dwFlags = RIDEV_REMOVE;
+        RegisterRawInputDevices(&rid, 1, sizeof(rid));
+        ClipCursor(NULL);
+        if (g_button) {
+            g_button = 0;
+            apple2session_mouse(g_session, 0, 0, 0);
+        }
+        SetCursor(LoadCursor(NULL, IDC_ARROW));
+    }
+}
+
+static void raw_input(HRAWINPUT h)
+{
+    RAWINPUT ri;
+    UINT sz = sizeof(ri);
+    const RAWMOUSE *m;
+    if (GetRawInputData(h, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) == (UINT)-1) return;
+    if (ri.header.dwType != RIM_TYPEMOUSE) return;
+    m = &ri.data.mouse;
+    if (m->usFlags & MOUSE_MOVE_ABSOLUTE) {
+        /* a tablet or a remote desktop: positions on the (virtual) screen */
+        const int virt = (m->usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
+        const LONG x = MulDiv(m->lLastX, GetSystemMetrics(virt ? SM_CXVIRTUALSCREEN : SM_CXSCREEN), 65535);
+        const LONG y = MulDiv(m->lLastY, GetSystemMetrics(virt ? SM_CYVIRTUALSCREEN : SM_CYSCREEN), 65535);
+        if (g_abs_have && (x != g_abs_x || y != g_abs_y))
+            apple2session_mouse(g_session, (int)(x - g_abs_x), (int)(y - g_abs_y), g_button);
+        g_abs_x = x;
+        g_abs_y = y;
+        g_abs_have = 1;
+    } else if (m->lLastX || m->lLastY) {
+        apple2session_mouse(g_session, (int)m->lLastX, (int)m->lLastY, g_button);
+    }
+}
+
+static void mouse_button(UINT msg, LPARAM lp)
+{
+    POINT p;
+    p.x = (short)LOWORD(lp);
+    p.y = (short)HIWORD(lp);
+    if (!g_captured) {
+        const RECT shown = apple2_display_shown_rect();
+        if (msg == WM_LBUTTONDOWN && PtInRect(&shown, p)) set_captured(1);
+        return;
+    }
+    if (msg == WM_MBUTTONDOWN) { set_captured(0); return; }
+    if (msg != WM_LBUTTONDOWN && msg != WM_LBUTTONUP) return;
+    g_button = msg == WM_LBUTTONDOWN;
+    apple2session_mouse(g_session, 0, 0, g_button);
 }
 
 /* ---- menus ---------------------------------------------------------------
@@ -238,9 +333,87 @@ static int option_current_index(const option_menu *m)
     return 0;
 }
 
+/* What the IIgs has of its own: the first entry of the Machine menu after the
+ * model, in place of the video mode and the slots. */
+static HMENU build_iigs_menu(void)
+{
+    HMENU menu = CreatePopupMenu(), sub;
+    const char *name;
+    int i;
+    sub = CreatePopupMenu();
+    for (i = 0; (name = apple2session_iigs_speed_name(i)); i++)
+        AppendMenuA(sub, MF_STRING, IDM_IIGS_SPEED_BASE + (UINT)i, name);
+    AppendMenuA(menu, MF_POPUP, (UINT_PTR)sub, "&Speed");
+    sub = CreatePopupMenu();
+    for (i = 0; (name = apple2session_iigs_memory_name(i)); i++)
+        AppendMenuA(sub, MF_STRING, IDM_IIGS_MEM_BASE + (UINT)i, name);
+    AppendMenuA(menu, MF_POPUP, (UINT_PTR)sub, "Expansion &Memory");
+    sub = CreatePopupMenu();
+    for (i = 0; (name = apple2session_iigs_rom_name(g_session, i)); i++)
+        AppendMenuA(sub, MF_STRING, IDM_IIGS_ROM_BASE + (UINT)i, name);
+    AppendMenuA(menu, MF_POPUP, (UINT_PTR)sub, "&ROM Version");
+    sub = CreatePopupMenu();
+    AppendMenuA(sub, MF_STRING, IDM_IIGS_BOOT_BASE, "&FujiNet");
+    AppendMenuA(sub, MF_STRING, IDM_IIGS_BOOT_BASE + 1, "&Hard disk image");
+    AppendMenuA(menu, MF_POPUP, (UINT_PTR)sub, "Start &From");
+    AppendMenuA(menu, MF_STRING, IDM_IIGS_BORDER, "&Border");
+    return menu;
+}
+
+/* The IIgs's drives and what is in them, as the Media menu opens. */
+static void fill_disks_menu(void)
+{
+    int i;
+    while (DeleteMenu(g_disks_menu, 0, MF_BYPOSITION)) { }
+    for (i = 0; i < APPLE2_IIGS_DRIVES; i++) {
+        const char *disk = apple2session_iigs_disk(g_session, i);
+        const char *base = strrchr(disk, '\\');
+        HMENU drive = CreatePopupMenu();
+        char title[MAX_PATH + 40];
+        wchar_t *wide;
+        AppendMenuA(drive, MF_STRING, IDM_IIGS_INSERT + (UINT)i, "&Insert...");
+        AppendMenuA(drive, *disk ? MF_STRING : MF_STRING | MF_GRAYED,
+                    IDM_IIGS_EJECT + (UINT)i, "&Eject");
+        snprintf(title, sizeof(title), "%s: %s", apple2session_iigs_drive_name(i),
+                 !*disk ? "empty" : base ? base + 1 : disk);
+        wide = apple2_wide_dup(title);
+        AppendMenuW(g_disks_menu, MF_POPUP, (UINT_PTR)drive, wide ? wide : L"?");
+        free(wide);
+    }
+}
+
+static void sync_iigs_menus(void)
+{
+    const UINT on = apple2session_machine_is_iigs(apple2session_get_str(g_session, "machine", ""))
+                        ? MF_ENABLED : MF_GRAYED;
+    const UINT off = on == MF_ENABLED ? MF_GRAYED : MF_ENABLED;
+    int i, n = 0, sel = 0;
+
+    /* Machine: Reset, Power Cycle, -, Model, Video, slots 3-7, Apple IIgs */
+    for (i = 1; i < OPTION_MENU_COUNT; i++)
+        EnableMenuItem(g_machine_menu, (UINT)(3 + i), MF_BYPOSITION | off);
+    EnableMenuItem(g_machine_menu, (UINT)(3 + OPTION_MENU_COUNT), MF_BYPOSITION | on);
+    EnableMenuItem(g_media_menu, 2, MF_BYPOSITION | on);
+
+    CheckMenuRadioItem(g_menu, IDM_IIGS_SPEED_BASE, IDM_IIGS_SPEED_BASE + APPLE2_IIGS_SPEED_UNLIMITED,
+                       IDM_IIGS_SPEED_BASE + (UINT)apple2session_iigs_speed(g_session), MF_BYCOMMAND);
+    for (; apple2session_iigs_memory_size(n) >= 0; n++)
+        if (apple2session_iigs_memory_size(n) == apple2session_get_int(g_session, "iigs_memory", 8))
+            sel = n;
+    CheckMenuRadioItem(g_menu, IDM_IIGS_MEM_BASE, IDM_IIGS_MEM_BASE + (UINT)n - 1,
+                       IDM_IIGS_MEM_BASE + (UINT)sel, MF_BYCOMMAND);
+    CheckMenuRadioItem(g_menu, IDM_IIGS_ROM_BASE, IDM_IIGS_ROM_BASE + 1,
+                       IDM_IIGS_ROM_BASE + (apple2session_get_int(g_session, "iigs_rom", 1) == 3), MF_BYCOMMAND);
+    CheckMenuRadioItem(g_menu, IDM_IIGS_BOOT_BASE, IDM_IIGS_BOOT_BASE + 1,
+                       IDM_IIGS_BOOT_BASE + (apple2session_get_int(g_session, "iigs_hd_first", 0) != 0), MF_BYCOMMAND);
+    CheckMenuItem(g_menu, IDM_IIGS_BORDER, MF_BYCOMMAND |
+                  (apple2session_get_int(g_session, "iigs_border", 0) ? MF_CHECKED : MF_UNCHECKED));
+}
+
 static void sync_menu_checks(void)
 {
     int i;
+    sync_iigs_menus();
     for (i = 0; i < OPTION_MENU_COUNT; i++) {
         const option_menu *m = &g_option_menus[i];
         int count = 0, sel;
@@ -289,12 +462,17 @@ static HMENU build_menu(void)
         AppendMenuA(machine, MF_POPUP,
                     (UINT_PTR)build_option_menu(&g_option_menus[i]),
                     g_option_menus[i].label);
+    AppendMenuA(machine, MF_POPUP, (UINT_PTR)build_iigs_menu(), "Apple &IIgs");
     AppendMenuA(machine, MF_SEPARATOR, 0, NULL);
     AppendMenuA(machine, MF_STRING, IDM_EXIT, "E&xit");
     AppendMenuA(bar, MF_POPUP, (UINT_PTR)machine, "&Machine");
 
     AppendMenuA(media, MF_STRING, IDM_IMPORT_MEDIA, "Import &Disk Image...");
     AppendMenuA(media, MF_STRING, IDM_IMPORT_ROMS, "Import System &ROMs...");
+    g_disks_menu = CreatePopupMenu();
+    AppendMenuA(media, MF_POPUP, (UINT_PTR)g_disks_menu, "Apple &IIgs Drives");
+    g_machine_menu = machine;
+    g_media_menu = media;
     AppendMenuA(bar, MF_POPUP, (UINT_PTR)media, "Me&dia");
 
     AppendMenuA(fujinet, MF_STRING, IDM_FUJINET_CONN, "Con&nection...");
@@ -358,6 +536,59 @@ static void import_media(HWND hwnd)
                 "Copied to the FujiNet SD folder.\n\n"
                 "Mount it from FujiNet > Configuration.",
                 APP_TITLE, MB_ICONINFORMATION);
+}
+
+static void insert_disk(HWND hwnd, int drive)
+{
+    char src[MAX_PATH];
+    if (!open_file(hwnd,
+                   "Disk images (*.2mg;*.po;*.dsk;*.do;*.nib;*.woz;*.hdv;*.img)\0"
+                   "*.2mg;*.po;*.dsk;*.do;*.nib;*.woz;*.hdv;*.img\0"
+                   "All files (*.*)\0*.*\0",
+                   src, sizeof(src), 0))
+        return;
+    if (apple2session_iigs_set_disk(g_session, drive, src) != 0)
+        MessageBoxA(hwnd, apple2session_last_error(g_session), APP_TITLE, MB_ICONWARNING);
+    else if (apple2session_iigs_drive_is_hd(drive))
+        notice("Power cycle to use the hard disk");
+}
+
+/* A IIgs menu entry; 0 when cmd is not one. The speed and the border apply at
+ * once, the rest across a restart. */
+static int iigs_command(HWND hwnd, UINT cmd)
+{
+    const char *key = NULL;
+    int value = 0, def = 0;
+
+    if (cmd >= IDM_IIGS_SPEED_BASE && cmd <= IDM_IIGS_SPEED_BASE + APPLE2_IIGS_SPEED_UNLIMITED) {
+        apple2session_iigs_set_speed(g_session, (int)(cmd - IDM_IIGS_SPEED_BASE));
+    } else if (cmd == IDM_IIGS_BORDER) {
+        apple2session_iigs_set_border(g_session, !apple2session_get_int(g_session, "iigs_border", 0));
+    } else if (cmd >= IDM_IIGS_INSERT && cmd < IDM_IIGS_INSERT + APPLE2_IIGS_DRIVES) {
+        insert_disk(hwnd, (int)(cmd - IDM_IIGS_INSERT));
+    } else if (cmd >= IDM_IIGS_EJECT && cmd < IDM_IIGS_EJECT + APPLE2_IIGS_DRIVES) {
+        apple2session_iigs_set_disk(g_session, (int)(cmd - IDM_IIGS_EJECT), "");
+    } else if (cmd >= IDM_IIGS_MEM_BASE &&
+               apple2session_iigs_memory_size((int)(cmd - IDM_IIGS_MEM_BASE)) >= 0) {
+        key = "iigs_memory";
+        def = 8;
+        value = apple2session_iigs_memory_size((int)(cmd - IDM_IIGS_MEM_BASE));
+    } else if (cmd == IDM_IIGS_ROM_BASE || cmd == IDM_IIGS_ROM_BASE + 1) {
+        key = "iigs_rom";
+        def = 1;
+        value = cmd == IDM_IIGS_ROM_BASE ? 1 : 3;
+    } else if (cmd == IDM_IIGS_BOOT_BASE || cmd == IDM_IIGS_BOOT_BASE + 1) {
+        key = "iigs_hd_first";
+        value = (int)(cmd - IDM_IIGS_BOOT_BASE);
+    } else {
+        return 0;
+    }
+    if (key && apple2session_get_int(g_session, key, def) != value) {
+        apple2session_set_int(g_session, key, value);
+        restart_session();
+    }
+    sync_menu_checks();
+    return 1;
 }
 
 /* GetOpenFileName with OFN_ALLOWMULTISELECT returns the directory followed by
@@ -777,6 +1008,8 @@ static void on_command(HWND hwnd, UINT cmd)
         }
         return;
     }
+    if (iigs_command(hwnd, cmd))
+        return;
     if (cmd >= IDM_ASPECT_BASE && cmd <= IDM_ASPECT_BASE + 2) {
         g_aspect_mode = (int)(cmd - IDM_ASPECT_BASE);
         apple2session_set_int(g_session, "aspect_mode", g_aspect_mode);
@@ -821,8 +1054,8 @@ static void on_command(HWND hwnd, UINT cmd)
         snprintf(text, sizeof(text),
                  APP_TITLE " " APPLE2_VERSION_STRING "\n\n"
                  "Self-contained Apple II with built-in FujiNet.\n"
-                 "Emulation by AppleWin; FujiNet runs in-process over\n"
-                 "SmartPort-over-SLIP.\n\n"
+                 "Emulation by AppleWin and KEGS; FujiNet runs in-process\n"
+                 "over SmartPort-over-SLIP.\n\n"
                  "Copyright (C) 2026 Thomas Cherryhomes\n"
                  "GPL-3.0-or-later -- https://fujinet.online/\n\n"
                  "Display: %s",
@@ -870,6 +1103,26 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         apple2session_release_all(g_session);
         apple2session_key(g_session, 0, 0xFFE9, 0, 0, 0);
         apple2session_key(g_session, 0, 0xFFEA, 0, 0, 0);
+        set_captured(0);
+        return 0;
+    case WM_INITMENUPOPUP:
+        if ((HMENU)wp == g_media_menu) fill_disks_menu();
+        break;
+    case WM_ENTERMENULOOP:
+    case WM_CANCELMODE:
+        set_captured(0);
+        break;
+    case WM_SETCURSOR:
+        if (g_captured && LOWORD(lp) == HTCLIENT) {
+            SetCursor(NULL);
+            return TRUE;
+        }
+        break;
+    case WM_INPUT:
+        if (g_captured) raw_input((HRAWINPUT)lp);
+        break;                  /* DefWindowProc cleans up */
+    case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_MBUTTONDOWN:
+        mouse_button(msg, lp);
         return 0;
     case WM_TIMER:
         if (wp == IDT_MAIN) {

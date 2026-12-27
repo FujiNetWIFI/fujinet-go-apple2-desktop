@@ -19,7 +19,7 @@ static int cmp_addr(const void *a, const void *b)
     return (int)sa->addr - (int)sb->addr;
 }
 
-static void table_add(sym_table *t, uint16_t addr, const char *name)
+static void table_add(sym_table *t, uint32_t addr, const char *name)
 {
     if (t->count == t->cap) {
         int cap = t->cap ? t->cap * 2 : 256;
@@ -37,6 +37,7 @@ static void table_add(sym_table *t, uint16_t addr, const char *name)
 /* One symbol per line, in any of the formats the toolchains write:
  *   "HHHH NAME [; comment]"    the plain list
  *   "BB:AAAA name"             WLA-DX (the bank is ignored)
+ *   "BB/AAAA name"             a 65816 address
  *   "name = $AAAA ; ..."       z88dk .map
  *   "DEF name 0xAAAA"          SDCC .noi
  * Blank lines, '#' and ';' comments and "[section]" headers are skipped. */
@@ -57,6 +58,10 @@ static int parse_line(const char *line, unsigned *addr, char name[64])
         return sscanf(p + 4, "%63s %x", name, addr) == 2;
     if (sscanf(p, "%63s = $%x", name, addr) == 2)
         return 1;
+    if (sscanf(p, "%x/%x %63s", &bank, addr, name) == 3) {
+        *addr |= bank << 16;
+        return 1;
+    }
     if (sscanf(p, "%x:%x %63s", &bank, addr, name) == 3)
         return 1;
     return sscanf(p, "%x %63s", addr, name) == 2 && name[0] != ';';
@@ -85,8 +90,8 @@ static void table_parse(sym_table *t, const char *text)
         if (len < sizeof(line)) {
             memcpy(line, p, len);
             line[len] = '\0';
-            if (parse_line(line, &addr, name) && addr <= 0xFFFF)
-                table_add(t, (uint16_t)addr, name);
+            if (parse_line(line, &addr, name) && addr <= 0xFFFFFF)
+                table_add(t, (uint32_t)addr, name);
         }
         if (!eol) break;
         p = eol + 1;
@@ -149,7 +154,12 @@ int symtabs_load_file(sym_tables *st, const char *path, const char *name)
 
 /* Exact-or-nearest-below lookup, preferring the table whose address span
  * contains addr (EOS lives high, OS7 low; they don't overlap). */
-const char *symtabs_at(const sym_tables *st, uint16_t addr, uint16_t *offset)
+static int hidden(const sym_tables *st, const sym_table *t)
+{
+    return st->hide && !strcmp(t->name, st->hide);
+}
+
+const char *symtabs_at(const sym_tables *st, uint32_t addr, uint32_t *offset)
 {
     const sym_entry *best = NULL;
     int best_in_span = 0;
@@ -159,6 +169,7 @@ const char *symtabs_at(const sym_tables *st, uint16_t addr, uint16_t *offset)
         const sym_table *t = &st->tables[i];
         int lo = 0, hi = t->count - 1, found = -1;
         int in_span = t->count && addr >= t->lo && addr <= t->hi;
+        if (hidden(st, t)) continue;
         while (lo <= hi) {
             int mid = (lo + hi) / 2;
             if (t->entries[mid].addr <= addr) {
@@ -176,15 +187,15 @@ const char *symtabs_at(const sym_tables *st, uint16_t addr, uint16_t *offset)
         }
     }
     if (!best) return NULL;
-    if (offset) *offset = (uint16_t)(addr - best->addr);
+    if (offset) *offset = (uint32_t)(addr - best->addr);
     return best->name;
 }
 
-int symtabs_find(const sym_tables *st, const char *name, uint16_t *addr)
+int symtabs_find(const sym_tables *st, const char *name, uint32_t *addr)
 {
     int i, j;
     for (i = 0; i < st->count; i++)
-        for (j = 0; j < st->tables[i].count; j++)
+        for (j = 0; !hidden(st, &st->tables[i]) && j < st->tables[i].count; j++)
             if (strcmp(st->tables[i].entries[j].name, name) == 0) {
                 if (addr) *addr = st->tables[i].entries[j].addr;
                 return 1;
@@ -194,12 +205,13 @@ int symtabs_find(const sym_tables *st, const char *name, uint16_t *addr)
 
 /* The name at exactly addr; later tables (user, file) win over the
  * built-ins. */
-const char *symtabs_exact(const sym_tables *st, uint16_t addr)
+const char *symtabs_exact(const sym_tables *st, uint32_t addr)
 {
     int i;
     for (i = st->count - 1; i >= 0; i--) {
         const sym_table *t = &st->tables[i];
         int lo = 0, hi = t->count - 1;
+        if (hidden(st, t)) continue;
         while (lo <= hi) {
             int mid = (lo + hi) / 2;
             if (t->entries[mid].addr == addr)
@@ -214,7 +226,7 @@ const char *symtabs_exact(const sym_tables *st, uint16_t addr)
 }
 
 /* Sets (or, with an empty name, removes) the user label at addr. */
-int symtabs_set_user(sym_tables *st, uint16_t addr, const char *name)
+int symtabs_set_user(sym_tables *st, uint32_t addr, const char *name)
 {
     sym_table *t = NULL;
     int i, j;
@@ -249,6 +261,7 @@ const char *symtabs_name_at(const sym_tables *st, int index)
 {
     int i;
     for (i = 0; i < st->count; i++) {
+        if (hidden(st, &st->tables[i])) continue;
         if (index < st->tables[i].count)
             return st->tables[i].entries[index].name;
         index -= st->tables[i].count;

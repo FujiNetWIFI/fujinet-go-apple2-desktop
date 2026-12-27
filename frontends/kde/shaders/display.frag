@@ -8,5 +8,7 @@ layout(binding = 1) uniform sampler2D tex;
 
 void main()
 {
-    fragColor = vec4(texture(tex, vUv).rgb, 1.0);
+    // The nudge, a hundredth of a texel, is off a tie between two texels, which
+    // the quad's two triangles would round differently: a diagonal seam.
+    fragColor = vec4(texture(tex, vUv + 1.0 / 65536.0).rgb, 1.0);
 }

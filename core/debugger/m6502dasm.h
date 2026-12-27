@@ -22,11 +22,11 @@
 /* One decoded instruction (engine-internal; the public shape is
  * apple2debug_line in apple2debug.h, built from this). */
 typedef struct {
-    uint16_t addr;
-    uint8_t  len;         /* 1..3 */
-    uint8_t  bytes[3];
+    uint32_t addr;
+    uint8_t  len;         /* 1..4 */
+    uint8_t  bytes[4];
     char     text[32];    /* "LDA $C0F0,X" */
-    uint16_t target;      /* branch/jump/call destination, else 0 */
+    uint32_t target;      /* branch/jump/call destination, else 0 */
     uint8_t  flags;       /* APPLE2DASM_* */
     uint8_t  imm;         /* immediate operand: its fetch is not a data read */
     const char *symbol;   /* unused by the engine; kept for the tests */
@@ -42,5 +42,11 @@ int apple2dasm_decode(uint16_t addr, const uint8_t *bytes,
 /* Instruction length for an opcode, without decoding it -- used to walk
  * backwards/forwards through memory. Always 1..3. */
 int apple2dasm_length(uint8_t opcode);
+
+/* The 65816 (w65816dasm.c), whose immediates are one byte long with the M or X
+ * flag set (`m8`, `x8`) and two without. `bytes` holds 4; the target has its
+ * bank. */
+int apple2dasm_decode816(uint32_t addr, const uint8_t *bytes, int m8, int x8,
+                         apple2dasm_line *out);
 
 #endif /* APPLE2_M6502DASM_H */

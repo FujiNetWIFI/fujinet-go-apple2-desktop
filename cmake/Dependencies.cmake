@@ -29,6 +29,10 @@ set(APPLEWIN_URL "https://github.com/FujiNetWIFI/AppleWin")
 # FujiNet pin: fujinet-firmware master (a60742caf).
 set(FUJINET_COMMIT "a60742cafd06fe3b90ac100dbafc1c032f644ee1")
 set(FUJINET_URL "https://github.com/FujiNetWIFI/fujinet-firmware")
+# KEGS 1.38, the Apple IIgs core, from the copy the GSplus project keeps in
+# upstream/kegs. Only upstream/kegs/src is used (cmake/StageKegs.cmake).
+set(KEGS_COMMIT "41e71031debbde98e66ea5c5c67498e9b4726a6d")
+set(KEGS_URL "https://github.com/digarok/gsplus")
 
 # apple2_provide_dependency(NAME <n> PATH <p> URL <u> COMMIT <sha>
 #                           SENTINEL <file> OVERRIDE <VAR> RESULT <out>)

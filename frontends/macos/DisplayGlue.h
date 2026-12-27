@@ -28,7 +28,10 @@
 
 /* The keyboard, start(), and the aspect modes (DisplayExtras.inc). */
 #define FN_EXTRA_IVARS \
-    BOOL _openAppleDown, _closedAppleDown;
+    BOOL _openAppleDown, _closedAppleDown;   \
+    BOOL _captured;                          \
+    int _button;                             \
+    double _dx, _dy;      /* movement not yet a whole step */
 #define FN_EXTRA_METHODS "DisplayExtras.inc"
 
 /* Whole-number scaling in mode 2. */

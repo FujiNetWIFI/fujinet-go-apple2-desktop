@@ -1,5 +1,5 @@
 /*
- * The AppKit debugger window over the 6502 debugger engine (apple2debug.h).
+ * The AppKit debugger window over the debugger engine (apple2debug.h).
  * NOT COMPILED OR RUN HERE (CI only).
  * SPDX-License-Identifier: GPL-3.0-or-later
  */

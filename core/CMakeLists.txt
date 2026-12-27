@@ -179,6 +179,9 @@ endif()
 add_subdirectory("${AW}/source/frontends/common2"    applewin-common2)
 add_subdirectory("${AW}/source/frontends/libretro"   applewin-libretro)
 
+# ---- the Apple IIgs ---------------------------------------------------------
+add_subdirectory(iigs)
+
 # ---- the session library ---------------------------------------------------
 # The Help, embedded: data/help/help.md as topics of styled spans
 # (core/include/apple2help.h), which every frontend lays out with its own
@@ -198,6 +201,8 @@ add_custom_command(
 add_library(apple2session STATIC
   applewin/apple2_host.cpp
   src/session.c
+  src/machine.c
+  src/iigs_keys.c
   src/settings.c
   src/paths.c
   src/input_map.c
@@ -213,11 +218,14 @@ add_library(apple2session STATIC
   src/help.c
   "${APPLE2_HELP_C}"
   debugger/m6502dasm.c
+  debugger/w65816dasm.c
+  debugger/dbgmach.c
   debugger/debugger.c
   debugger/expr.c
   debugger/prompt.c
   debugger/symbols.c
   debugger/symbols_builtin.c
+  debugger/symbols_iigs.c
   debugger/memtools.c
   debugger/sptrace.c
   debugger/a2video.c
@@ -256,6 +264,7 @@ target_compile_definitions(apple2session PRIVATE
 # Referencing retro_* directly pulls in the libretro objects and transitively
 # appleii / common2 / libwindows / yaml / minizip / apple2roms / zlib.
 target_link_libraries(apple2session PUBLIC
+  iigscore
   applewin_libretro
   ZLIB::ZLIB
   SDL3::SDL3
@@ -357,6 +366,35 @@ target_link_libraries(controllers_run_test apple2session)
 add_executable(gamepad_layer_test tests/gamepad_layer_test.c)
 target_link_libraries(gamepad_layer_test apple2session)
 target_include_directories(gamepad_layer_test PRIVATE src)
+
+# The IIgs core, one aspect a run so ctest -j spreads them.
+add_executable(iigs_core_test tests/iigs_core_test.c)
+target_link_libraries(iigs_core_test apple2session)
+foreach(_part IN ITEMS boot memory speed restart input bram disks)
+  add_test(NAME iigs_${_part} COMMAND iigs_core_test ${_part})
+  set_tests_properties(iigs_${_part} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+endforeach()
+add_executable(iigs_session_test tests/iigs_session_test.c)
+target_link_libraries(iigs_session_test apple2session)
+target_include_directories(iigs_session_test PRIVATE src)
+add_test(NAME iigs_session COMMAND iigs_session_test)
+set_tests_properties(iigs_session PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+add_executable(iigs_debug_test tests/iigs_debug_test.c)
+target_link_libraries(iigs_debug_test apple2session)
+target_include_directories(iigs_debug_test PRIVATE debugger)
+add_test(NAME iigs_debug COMMAND iigs_debug_test)
+set_tests_properties(iigs_debug PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+add_executable(iigs_smartport_test tests/iigs_smartport_test.c)
+target_link_libraries(iigs_smartport_test apple2session)
+if(WIN32)
+  target_link_libraries(iigs_smartport_test ws2_32)
+endif()
+add_test(NAME iigs_smartport COMMAND iigs_smartport_test)
+set_tests_properties(iigs_smartport PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+add_executable(iigs_keys_test tests/iigs_keys_test.c)
+target_link_libraries(iigs_keys_test apple2session)
+target_include_directories(iigs_keys_test PRIVATE src)
+add_test(NAME iigs_keys COMMAND iigs_keys_test)
 
 add_test(NAME input COMMAND input_test)
 add_test(NAME input_merge COMMAND input_merge_test)

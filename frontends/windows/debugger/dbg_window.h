@@ -1,5 +1,5 @@
 /*
- * The Win32 debugger window over the 6502 debugger engine (apple2debug.h).
+ * The Win32 debugger window over the debugger engine (apple2debug.h).
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later

@@ -26,6 +26,7 @@ static const char *const platform_names[] = { "GNOME", "KDE", "Windows", "macOS"
 /* What the frontends' Help buttons and menus open. */
 static const char *const contexts[] = {
     "main", "fujilog", "controllers", "prefs/Input", "prefs/Machine", "prefs/FujiNet", "prefs/Connection",
+    "prefs/IIgs",
     "debugger/console", "debugger/disassembly", "debugger/memory",
     "debugger/breakpoints", "debugger/watches", "debugger/slots", "debugger/trace",
     "debugger/history", "debugger/video", "debugger/fujinet",
@@ -74,6 +75,17 @@ static const char *const controls_keys[] = {
 static const struct { const char *pc, *mac; } shortcuts[] = {
     { "Ctrl+Shift+H", "⌘?" }, { "F9", "F9" }, { "F11", "F11" }, { "F12", "F12" },
 };
+
+/* The IIgs topic: its settings, their labels, and its drives. */
+static const char *const iigs_words[] = {
+    "Speed", "Expansion memory", "ROM version", "Start from", "Border", "14 MB", "Unlimited",
+    "iigs_speed", "iigs_memory", "iigs_rom", "iigs_hd_first", "iigs_border",
+};
+static const char *const iigs_drive_words[] = {
+    "3.5\"", "5.25\"", "hard disk", "Insert…", "Eject", "Power Cycle", "iigs_disk_35_1", "iigs_disk_35_2",
+    "iigs_disk_525_1", "iigs_disk_525_2", "iigs_disk_hd_1", "iigs_disk_hd_2",
+};
+static const char *const iigs_input_words[] = { "Command", "Option", "middle button" };
 
 static int misses;
 
@@ -219,6 +231,21 @@ check_controllers(int p)
         require(p, "controllers-and-keys", "the Mac's key", "⌘K");
 }
 
+static void
+check_iigs(int p)
+{
+    require(p, "machines", "choice", APPLE2_MACHINE_IIGS);
+    require(p, "main", "menu", "Apple IIgs Drives");
+    for (size_t k = 0; k < sizeof iigs_words / sizeof *iigs_words; k++)
+        require(p, "prefs/IIgs", "IIgs setting", iigs_words[k]);
+    for (size_t k = 0; k < sizeof iigs_drive_words / sizeof *iigs_drive_words; k++)
+        require(p, "the-iigss-own-drives", "drives", iigs_drive_words[k]);
+    for (size_t k = 0; k < sizeof iigs_input_words / sizeof *iigs_input_words; k++)
+        require(p, "the-iigss-keyboard-and-mouse", "input", iigs_input_words[k]);
+    require(p, "the-iigss-keyboard-and-mouse", "release key",
+            platforms[p] == APPLE2HELP_MACOS ? "⌃End" : "Ctrl+End");
+}
+
 /* The two ports, in the FujiNet topic. */
 static void
 check_ports(int p)
@@ -298,6 +325,7 @@ main(void)
         check_prefs(p);
         check_controls(p);
         check_controllers(p);
+        check_iigs(p);
         check_ports(p);
         check_debugger(p);
     }

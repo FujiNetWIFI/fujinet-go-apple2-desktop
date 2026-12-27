@@ -4,7 +4,7 @@
  * One refresh = one capture of the soft switches and the video pages, a diff
  * against the previous capture (for the CHANGED and HEAT overlays), and, when
  * anything the picture shows moved, a rebuild: decode the pages into a
- * 560x192 grid, optionally take the session's frame instead, scale into one
+ * 560x192 grid (640x200 for super hi-res), optionally take the session's frame instead, scale into one
  * reused buffer and draw the overlays on it.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
@@ -22,6 +22,8 @@
 #include "apple2debug.h"
 #include "apple2session.h"
 #include "apple2vidtab.h"
+#include "dbgmach.h"
+#include "debugger_internal.h"
 
 #define GW APPLE2VID_W
 #define GH APPLE2VID_H
@@ -34,9 +36,10 @@ _Static_assert(APPLE2HOST_VF_TEXT == 0x40 && APPLE2HOST_VF_80COL == 1, "VF bits"
 static const char *const k_view_names[APPLE2VID_V_COUNT] = { "Screen", "Decoded" };
 static const char *const k_view_keys[APPLE2VID_V_COUNT]  = { "screen", "decoded" };
 static const char *const k_mode_names[APPLE2VID_M_COUNT] = {
-    "Text 40", "Text 80", "Lo-res", "Double lo-res", "Hi-res", "Double hi-res" };
+    "Text 40", "Text 80", "Lo-res", "Double lo-res", "Hi-res", "Double hi-res",
+    "Super hi-res" };
 static const char *const k_mode_keys[APPLE2VID_M_COUNT] = {
-    "text40", "text80", "lores", "dlores", "hires", "dhires" };
+    "text40", "text80", "lores", "dlores", "hires", "dhires", "shr" };
 static const char *const k_sec_names[APPLE2VID_S_COUNT] = { "Pixel", "Switches", "Colours", "Timing" };
 static const char *const k_sec_keys[APPLE2VID_S_COUNT]  = { "pixel", "switches", "colours", "timing" };
 
@@ -57,7 +60,7 @@ typedef struct {
     unsigned set_addr, clr_addr;
     const char *on, *off;
 } sw_def;
-static const sw_def k_sw[APPLE2VID_SW_COUNT] = {
+static const sw_def k_sw[APPLE2VID_SW_MAX] = {
     { "TEXT",    APPLE2HOST_VF_TEXT,    0xC051, 0xC050, "text mode", "graphics mode" },
     { "MIXED",   APPLE2HOST_VF_MIXED,   0xC053, 0xC052, "4 text lines below line 160", "full-screen graphics" },
     { "PAGE2",   APPLE2HOST_VF_PAGE2,   0xC055, 0xC054, "page 2 ($0800 text, $4000 hi-res)", "page 1 ($0400 text, $2000 hi-res)" },
@@ -66,6 +69,7 @@ static const sw_def k_sw[APPLE2VID_SW_COUNT] = {
     { "80STORE", APPLE2HOST_VF_80STORE, 0xC001, 0xC000, "PAGE2 picks aux for the CPU; the display stays on page 1", "PAGE2 picks the display page" },
     { "ALTCHARSET", 0,                  0xC00F, 0xC00E, "alternate set (lowercase, MouseText)", "primary set (uppercase, flash)" },
     { "DHIRES",  APPLE2HOST_VF_DHIRES,  0xC05E, 0xC05F, "AN3 clear: double modes (with 80COL)", "AN3 set: single (40-column) graphics" },
+    { "SUPERHIRES", 0,                  0xC029, 0xC029, "640x200 from bank $E1 (bit 7 of $C029)", "the Apple II modes (bit 7 of $C029)" },
 };
 
 const char *apple2vid_view_name(int v) { return v >= 0 && v < APPLE2VID_V_COUNT ? k_view_names[v] : ""; }
@@ -120,7 +124,7 @@ struct apple2vid_tab {
 
     /* captures */
     apple2vid_capture *cap, *prev;
-    int have, have_prev, fed, running;
+    int have, have_prev, fed, running, stopped;
     uint32_t *frame;                    /* the session's frame */
     int fw, fh, have_frame;
     uint64_t fserial;
@@ -134,10 +138,12 @@ struct apple2vid_tab {
     int e_text80;                       /* the text lines of MIXED are 80-column */
 
     /* pictures */
-    uint32_t *dec;                      /* 560x192 */
+    uint32_t *dec;                      /* gw x gh */
+    int gw, gh;
     uint32_t *scr;                      /* the frame as shown */
     uint32_t *pic; size_t pic_cap;
     int bw, bh, pw, ph, ez;
+    int rx, ry, rw, rh;                 /* the decoded grid's place in bw x bh */
     int dirty;
     uint64_t sig;
     char why[160], status[256];
@@ -147,8 +153,9 @@ struct apple2vid_tab {
     apple2vid_pixel hover, pin;
 
     /* tables */
-    apple2vid_switch sw[APPLE2VID_SW_COUNT];
-    int sw_prev[APPLE2VID_SW_COUNT], sw_have;
+    apple2vid_switch sw[APPLE2VID_SW_MAX];
+    int sw_prev[APPLE2VID_SW_MAX], sw_have, nsw;
+    int pal_line;                       /* super hi-res: whose palette is shown */
     apple2vid_pal_entry pal[PAL_MAX];
     int npal;
     char timing_buf[10][96];
@@ -176,7 +183,7 @@ static apple2vid_tab *tab_alloc(void)
     t->cap = calloc(1, sizeof *t->cap);
     t->prev = calloc(1, sizeof *t->prev);
     t->frame = calloc((size_t)MAX_FW * MAX_FH, sizeof *t->frame);
-    t->dec = calloc((size_t)GW * GH, sizeof *t->dec);
+    t->dec = calloc((size_t)APPLE2VID_SHR_W * APPLE2VID_SHR_H, sizeof *t->dec);
     t->scr = calloc((size_t)MAX_FW * MAX_FH, sizeof *t->scr);
     for (int i = 0; i < 2; i++) {
         t->heat[i] = calloc(0x10000, 1);
@@ -193,6 +200,8 @@ static apple2vid_tab *tab_alloc(void)
     t->c_page = 1;
     t->ov = APPLE2VID_OV_MIXED | APPLE2VID_OV_BEAM;
     t->zoom = 0;
+    t->gw = GW;
+    t->gh = GH;
     t->vw = GW * 2;
     t->vh = GH * 4;
     t->hdx = t->hdy = t->pdx = t->pdy = -1;
@@ -315,23 +324,35 @@ int apple2vid_tab_page(const apple2vid_tab *t) { return t ? (t->have && t->follo
 int apple2vid_tab_mixed(const apple2vid_tab *t) { return t ? (t->have && t->follow ? t->e_mixed : t->c_mixed) : 0; }
 
 /* ---- capture ------------------------------------------------------------------------------ */
-static const struct { unsigned lo, len; } k_ranges[] = { { 0x0400, 0x0800 }, { 0x2000, 0x4000 } };
+/* the last one is the rest of super hi-res, only read on an IIgs */
+static const struct { unsigned lo, len; } k_ranges[] = {
+    { 0x0400, 0x0800 }, { 0x2000, 0x4000 }, { 0x6000, 0x4000 } };
 
-static void capture_machine(apple2vid_tab *t, apple2vid_capture *c)
+static void capture_machine(const dbg_machine *m, void *user)
 {
+    apple2vid_tab *t = user;
+    apple2vid_capture *c = t->cap;
+    const int stopped = t->stopped;
     unsigned line = 0, horz = 0;
     uint64_t cy;
+    dbg_regs r;
 
-    c->vmode = apple2host_video_mode();
-    c->altcharset = apple2host_altcharset();
-    c->has_aux = apple2host_has_aux();
-    c->cycles = cy = apple2host_cycles();
-    c->cycles_per_frame = apple2host_cycles_per_frame();
-    c->lines_per_frame = apple2host_lines_per_frame();
+    m->get_regs(&r);
+    c->vmode = m->video_mode();
+    c->altcharset = m->altcharset();
+    c->has_aux = m->has_aux();
+    c->cycles = cy = r.cycles;
+    c->cycles_per_frame = m->cycles_per_frame();
+    c->lines_per_frame = m->lines_per_frame();
+    c->is_iigs = m->is816;
+    c->shr = c->c022 = 0;
+    memset(c->rect, 0, sizeof c->rect);
+    if (m->video_extra) m->video_extra(&c->shr, &c->c022, c->rect);
     if (!c->cycles_per_frame) c->cycles_per_frame = 17030;
     if (!c->lines_per_frame) c->lines_per_frame = 262;
-    if (t->d && apple2debug_is_stopped(t->d)) {
-        apple2host_get_beam(&line, &horz);
+    if (stopped || m->is816) {
+        line = (unsigned)r.line;
+        horz = (unsigned)r.horz;
     } else {
         /* running: the beam counter is the emulator thread's; estimate it */
         const unsigned in_frame = (unsigned)(cy % c->cycles_per_frame);
@@ -343,8 +364,9 @@ static void capture_machine(apple2vid_tab *t, apple2vid_capture *c)
     c->frame_count = t->s ? apple2session_frame_count(t->s) : 0;
     for (int b = 0; b < 2; b++)
         for (size_t i = 0; i < sizeof k_ranges / sizeof *k_ranges; i++)
-            apple2host_read_video_ram(b, (uint16_t)k_ranges[i].lo,
-                                      (b ? c->aux : c->main) + k_ranges[i].lo, k_ranges[i].len);
+            if (k_ranges[i].lo < 0x6000 || (b && m->is816))
+                m->video_ram(b, (uint16_t)k_ranges[i].lo,
+                             (b ? c->aux : c->main) + k_ranges[i].lo, k_ranges[i].len);
     c->running = 1;
 }
 
@@ -387,9 +409,8 @@ static int acquire(apple2vid_tab *t)
     t->running = 0;
     t->have = 0;
     if (t->d) {
-        uint8_t probe;
-        if (apple2debug_read(t->d, 0, &probe, 1) > 0) {
-            capture_machine(t, c);
+        t->stopped = apple2debug_is_stopped(t->d);
+        if (apple2debug_with_machine(t->d, capture_machine, t)) {
             t->running = 1;
             t->have = 1;
         }
@@ -429,7 +450,31 @@ static void effective(apple2vid_tab *t)
         mode = t->c_mode; page = t->c_page; mixed = t->c_mixed;
         t->e_text80 = (mode == APPLE2VID_M_DLORES || mode == APPLE2VID_M_DHIRES);
     }
+    if (t->follow && c->shr) { mode = APPLE2VID_M_SHR; page = 1; mixed = 0; }
+    if (mode == APPLE2VID_M_SHR) mixed = 0;
     t->e_mode = mode; t->e_page = page; t->e_mixed = mixed;
+    {
+        const int w = mode == APPLE2VID_M_SHR ? APPLE2VID_SHR_W : GW;
+        if (w != t->gw) {       /* another grid: the old spots mean nothing */
+            t->hdx = t->hdy = -1;
+            memset(&t->hover, 0, sizeof t->hover);
+            apple2vid_tab_unpin(t);
+        }
+        t->gw = w;
+        t->gh = mode == APPLE2VID_M_SHR ? APPLE2VID_SHR_H : GH;
+    }
+}
+
+uint32_t apple2vid_tab_address(const apple2vid_tab *t, int aux, int addr)
+{
+    const uint32_t a = (uint32_t)addr & 0xFFFF;
+    return t && t->cap->is_iigs ? (aux ? 0xE10000u : 0xE00000u) | a : a;
+}
+
+void apple2vid_tab_grid(const apple2vid_tab *t, int *w, int *h)
+{
+    if (w) *w = t ? t->gw : GW;
+    if (h) *h = t ? t->gh : GH;
 }
 
 static int is_text(int m) { return m == APPLE2VID_M_TEXT40 || m == APPLE2VID_M_TEXT80; }
@@ -449,6 +494,40 @@ static unsigned hires_base(const apple2vid_tab *t) { return t->e_page == 2 ? 0x4
 /* ---- decoding ----------------------------------------------------------------------------- */
 static uint32_t opaque(uint32_t rgb) { return 0xFF000000u | (rgb & 0xFFFFFFu); }
 
+/* text and background; white on black but for the IIgs's $C022 */
+static uint32_t text_rgb(const apple2vid_tab *t, int fg)
+{
+    const int c = t->cap->c022;
+    if (!t->cap->is_iigs) return opaque(fg ? 0xFFFFFF : 0x000000);
+    return opaque(a2video_lores_rgb(fg ? c >> 4 : c & 15));
+}
+
+/* Super hi-res, all in aux: 160 bytes a line from $2000, a control byte a line
+ * from $9D00 (bit 7: 640 pixels, bit 5: fill, bits 0-3: palette), 16 palettes
+ * of 16 words $0RGB from $9E00. */
+static uint8_t shr_ctl(const apple2vid_tab *t, int y) { return t->cap->aux[0x9D00 + y]; }
+
+static uint32_t shr_rgb(const apple2vid_tab *t, int pal, int n)
+{
+    const uint8_t *p = &t->cap->aux[0x9E00 + pal * 32 + n * 2];
+    return opaque((uint32_t)(p[1] & 15) * 0x110000 + (uint32_t)(p[0] >> 4) * 0x1100 +
+                  (uint32_t)(p[0] & 15) * 0x11);
+}
+
+/* the palette entry behind grid pixel dx; fill mode repeats the last non-zero */
+static int shr_index(const apple2vid_tab *t, int dx, int y)
+{
+    static const uint8_t k_base[4] = { 8, 12, 0, 4 };
+    const uint8_t *line = &t->cap->aux[0x2000 + y * 160], ctl = shr_ctl(t, y);
+    if (ctl & 0x80)
+        return k_base[dx & 3] + ((line[dx / 4] >> (6 - 2 * (dx & 3))) & 3);
+    for (int x = dx / 2; x >= 0; x--) {
+        const int n = x & 1 ? line[x / 2] & 15 : line[x / 2] >> 4;
+        if (n || !(ctl & 0x20)) return n;
+    }
+    return 0;
+}
+
 static void render_row(const apple2vid_tab *t, int y, uint32_t *out)
 {
     const apple2vid_capture *c = t->cap;
@@ -457,6 +536,13 @@ static void render_row(const apple2vid_tab *t, int y, uint32_t *out)
     const unsigned ca = a2video_text_row_addr((uint16_t)text_base(t), row);
 
     switch (m) {
+    case APPLE2VID_M_SHR: {
+        const int pal = shr_ctl(t, y) & 15;
+        uint32_t rgb[16];
+        for (int i = 0; i < 16; i++) rgb[i] = shr_rgb(t, pal, i);
+        for (int x = 0; x < APPLE2VID_SHR_W; x++) out[x] = rgb[shr_index(t, x, y)];
+        break;
+    }
     case APPLE2VID_M_TEXT40:
     case APPLE2VID_M_TEXT80: {
         const int n = m == APPLE2VID_M_TEXT80 ? 80 : 40;
@@ -471,7 +557,7 @@ static void render_row(const apple2vid_tab *t, int y, uint32_t *out)
             const uint8_t bits = gy < 7 ? rows[gy] : 0;
             for (int gx = 0; gx < 7; gx++) {
                 const int on = (gx >= 1 && gx <= 5) && (bits & (1 << (gx - 1)));
-                const uint32_t px = opaque((on != inv) ? 0xFFFFFF : 0x000000);
+                const uint32_t px = text_rgb(t, on != inv);
                 if (cw == 14) { out[col * 14 + gx * 2] = px; out[col * 14 + gx * 2 + 1] = px; }
                 else out[col * 7 + gx] = px;
             }
@@ -525,7 +611,7 @@ static void render_row(const apple2vid_tab *t, int y, uint32_t *out)
 
 static void decode(apple2vid_tab *t)
 {
-    for (int y = 0; y < GH; y++) render_row(t, y, &t->dec[(size_t)y * GW]);
+    for (int y = 0; y < t->gh; y++) render_row(t, y, &t->dec[(size_t)y * t->gw]);
 }
 
 /* ---- the palette table ---------------------------------------------------------------------- */
@@ -533,9 +619,27 @@ static void build_palette(apple2vid_tab *t)
 {
     int n = 0;
     memset(t->pal, 0, sizeof t->pal);
+    if (t->e_mode == APPLE2VID_M_SHR) {
+        static const char *const k[16] = {
+            "color 0", "color 1", "color 2", "color 3", "color 4", "color 5",
+            "color 6", "color 7", "color 8", "color 9", "color 10", "color 11",
+            "color 12", "color 13", "color 14", "color 15",
+        };
+        const int pal = shr_ctl(t, t->pal_line) & 15;
+        for (int i = 0; i < 16; i++) {
+            t->pal[i].name = k[i];
+            t->pal[i].rgb = shr_rgb(t, pal, i);
+        }
+        t->npal = 16;
+        for (int y = 0; y < t->gh; y++)
+            for (int x = 0; (shr_ctl(t, y) & 15) == pal && x < t->gw; x++)
+                t->pal[shr_index(t, x, y)].uses++;
+        return;
+    }
     if (is_text(t->e_mode)) {
-        t->pal[n].name = "black"; t->pal[n++].rgb = opaque(0x000000);
-        t->pal[n].name = "white"; t->pal[n++].rgb = opaque(0xFFFFFF);
+        const int c = t->cap->is_iigs ? t->cap->c022 : 0xF0;
+        t->pal[n].name = a2video_lores_name(c & 15); t->pal[n++].rgb = text_rgb(t, 0);
+        t->pal[n].name = a2video_lores_name(c >> 4); t->pal[n++].rgb = text_rgb(t, 1);
     } else if (t->e_mode == APPLE2VID_M_HIRES) {
         static const uint32_t k[6] = { 0x000000, 0xFFFFFF, 0x14F53C, 0xFF44FD, 0xFF6A3C, 0x14CFFD };
         for (int i = 0; i < 6; i++) {
@@ -549,7 +653,7 @@ static void build_palette(apple2vid_tab *t)
         }
     }
     t->npal = n;
-    for (size_t i = 0; i < (size_t)GW * GH; i++)
+    for (size_t i = 0; i < (size_t)t->gw * t->gh; i++)
         for (int k = 0; k < n; k++)
             if (t->dec[i] == t->pal[k].rgb) { t->pal[k].uses++; break; }
 }
@@ -580,6 +684,12 @@ static void cell_at(const apple2vid_tab *t, int dx, int dy, cellinfo *o)
     o->mode = m;
     o->main_addr = o->aux_addr = -1;
     switch (m) {
+    case APPLE2VID_M_SHR:
+        o->col = dx / 4; o->row = dy;
+        o->rx = o->col * 4; o->rw = 4; o->ry = dy; o->rh = 1;
+        o->aux_addr = 0x2000 + dy * 160 + o->col;
+        o->own_aux = 1;
+        break;
     case APPLE2VID_M_TEXT40:
     case APPLE2VID_M_LORES:
         o->rx = pair * 14; o->rw = 14;
@@ -622,12 +732,12 @@ static void locate(apple2vid_tab *t, int dx, int dy, apple2vid_pixel *o)
 
     memset(o, 0, sizeof *o);
     o->main_addr = o->aux_addr = o->main_val = o->aux_val = o->pal = -1;
-    if (!t->have || dx < 0 || dy < 0 || dx >= GW || dy >= GH) return;
+    if (!t->have || dx < 0 || dy < 0 || dx >= t->gw || dy >= t->gh) return;
     cell_at(t, dx, dy, &ci);
     o->valid = 1;
     o->dx = dx; o->dy = dy;
     if (t->view == APPLE2VID_V_SCREEN && t->have_frame) {
-        o->x = dx * t->fw / GW; o->y = dy * t->fh / GH;
+        o->x = t->rx + dx * t->rw / t->gw; o->y = t->ry + dy * t->rh / t->gh;
     } else {
         o->x = dx; o->y = dy;
     }
@@ -637,11 +747,14 @@ static void locate(apple2vid_tab *t, int dx, int dy, apple2vid_pixel *o)
     o->col = ci.col; o->row = ci.row;
     o->main_addr = ci.main_addr;
     o->aux_addr = ci.aux_addr;
-    o->main_val = c->main[ci.main_addr & 0xFFFF];
+    o->main_val = ci.main_addr >= 0 ? c->main[ci.main_addr & 0xFFFF] : -1;
     o->aux_val = ci.aux_addr >= 0 ? c->aux[ci.aux_addr & 0xFFFF] : -1;
     o->rx = ci.rx; o->ry = ci.ry; o->rw = ci.rw; o->rh = ci.rh;
-    o->rgb = t->dec[(size_t)dy * GW + dx];
-    o->pal = pal_index(t, o->rgb);
+    o->rgb = t->dec[(size_t)dy * t->gw + dx];
+    if (ci.mode != APPLE2VID_M_SHR)
+        o->pal = pal_index(t, o->rgb);
+    else if ((shr_ctl(t, dy) & 15) == (shr_ctl(t, t->pal_line) & 15))
+        o->pal = shr_index(t, dx, dy);
 
     p = o->text;
     left = (int)sizeof o->text;
@@ -651,8 +764,20 @@ static void locate(apple2vid_tab *t, int dx, int dy, apple2vid_pixel *o)
         if (w_ >= left) { w_ = left - 1; } \
         p += w_; left -= w_; \
     } while (0)
-    PUT("%s%s page %d  ", t->view == APPLE2VID_V_SCREEN ? "Screen: " : "", apple2vid_mode_name(ci.mode), t->e_page);
+    PUT("%s%s", t->view == APPLE2VID_V_SCREEN ? "Screen: " : "", apple2vid_mode_name(ci.mode));
+    if (ci.mode != APPLE2VID_M_SHR) PUT(" page %d", t->e_page);
+    PUT("  ");
     switch (ci.mode) {
+    case APPLE2VID_M_SHR: {
+        const int ctl = shr_ctl(t, dy);
+        PUT("x %d y %d\n$E1%04X = $%02X\nline control $E1%04X = $%02X: %d pixels, palette %d%s%s\n"
+            "color %d, $E1%04X",
+            ctl & 0x80 ? dx : dx / 2, dy, ci.aux_addr, o->aux_val, 0x9D00 + dy, ctl,
+            ctl & 0x80 ? 640 : 320, ctl & 15, ctl & 0x40 ? ", interrupt" : "",
+            ctl & 0x20 && !(ctl & 0x80) ? ", fill" : "", shr_index(t, dx, dy),
+            0x9E00 + (ctl & 15) * 32 + shr_index(t, dx, dy) * 2);
+        break;
+    }
     case APPLE2VID_M_TEXT40:
     case APPLE2VID_M_TEXT80: {
         const int b = (ci.mode == APPLE2VID_M_TEXT80 && ci.own_aux) ? o->aux_val : o->main_val;
@@ -729,7 +854,9 @@ static int to_decoded(const apple2vid_tab *t, int x, int y, int *dx, int *dy)
     bx = x / t->ez; by = y / t->ez;
     if (bx >= t->bw || by >= t->bh) return 0;
     if (t->view == APPLE2VID_V_SCREEN) {
-        *dx = bx * GW / t->bw; *dy = by * GH / t->bh;
+        bx -= t->rx; by -= t->ry;
+        if (bx < 0 || by < 0 || bx >= t->rw || by >= t->rh) return 0;
+        *dx = bx * t->gw / t->rw; *dy = by * t->gh / t->rh;
     } else {
         *dx = bx; *dy = by;
     }
@@ -784,10 +911,14 @@ const apple2vid_pixel *apple2vid_tab_pixel(const apple2vid_tab *t)
     return NULL;
 }
 
+/* decoded grid -> picture, per axis */
+static int gx(const apple2vid_tab *t, int v) { return (t->rx + v * t->rw / t->gw) * t->ez; }
+static int gy(const apple2vid_tab *t, int v) { return (t->ry + v * t->rh / t->gh) * t->ez; }
+
 static void mark_rect(const apple2vid_tab *t, const apple2vid_pixel *p, int r[4])
 {
-    const int x0 = p->rx * t->pw / GW, x1 = (p->rx + p->rw) * t->pw / GW;
-    const int y0 = p->ry * t->ph / GH, y1 = (p->ry + p->rh) * t->ph / GH;
+    const int x0 = gx(t, p->rx), x1 = gx(t, p->rx + p->rw);
+    const int y0 = gy(t, p->ry), y1 = gy(t, p->ry + p->rh);
     r[0] = x0; r[1] = y0;
     r[2] = x1 > x0 ? x1 - x0 : 1;
     r[3] = y1 > y0 ? y1 - y0 : 1;
@@ -805,7 +936,7 @@ int apple2vid_tab_marks(const apple2vid_tab *t, int hover[4], int pin[4])
 static int add_bp(apple2vid_tab *t, int type, unsigned a)
 {
     char err[96];
-    return apple2debug_breakpoint_add(t->d, type, (uint16_t)a, (uint16_t)a, NULL, err, sizeof err);
+    return apple2debug_breakpoint_add(t->d, type, a, a, NULL, err, sizeof err);
 }
 
 int apple2vid_tab_break_on_pixel(apple2vid_tab *t)
@@ -813,11 +944,16 @@ int apple2vid_tab_break_on_pixel(apple2vid_tab *t)
     const apple2vid_pixel *p;
     int first, id;
     if (!t || !t->d || !(p = apple2vid_tab_pixel(t))) return -1;
-    first = add_bp(t, APPLE2DEBUG_BP_WRITE, (unsigned)p->main_addr);
-    if (first < 0) return -1;
-    if (p->aux_addr >= 0) {
-        id = add_bp(t, APPLE2DEBUG_BP_WRITE, (unsigned)p->aux_addr);
+    first = -1;
+    for (int i = 0; i < 4; i++) {
+        /* main, aux; on the IIgs in banks 00 and 01, then in E0 and E1 */
+        static const unsigned k_bank[4] = { 0, 0x010000, 0xE00000, 0xE10000 };
+        const int a = i & 1 ? p->aux_addr : p->main_addr;
+        if (a < 0 || (i > 1 && !t->cap->is_iigs)) continue;
+        id = add_bp(t, APPLE2DEBUG_BP_WRITE,
+                    (unsigned)a + (t->cap->is_iigs ? k_bank[i] : 0));
         if (id < 0) return -1;
+        if (first < 0) first = id;
     }
     return first;
 }
@@ -826,9 +962,9 @@ int apple2vid_tab_break_on_switch(apple2vid_tab *t, int index)
 {
     int first, id;
     const int rw = APPLE2DEBUG_BP_READ | APPLE2DEBUG_BP_WRITE;
-    if (!t || !t->d || index < 0 || index >= APPLE2VID_SW_COUNT) return -1;
+    if (!t || !t->d || index < 0 || index >= t->nsw) return -1;
     first = add_bp(t, rw, k_sw[index].set_addr);
-    if (first < 0) return -1;
+    if (first < 0 || k_sw[index].clr_addr == k_sw[index].set_addr) return first;
     id = add_bp(t, rw, k_sw[index].clr_addr);
     return id < 0 ? -1 : first;
 }
@@ -873,10 +1009,6 @@ static void vline(canvas *c, int x, int y0, int y1, uint32_t rgb, int a)
     for (int y = y0; y < y1; y++) px_blend(c, x, y, rgb, a);
 }
 
-/* decoded grid -> picture, per axis */
-static int gx(const apple2vid_tab *t, int v) { return v * t->pw / GW; }
-static int gy(const apple2vid_tab *t, int v) { return v * t->ph / GH; }
-
 static void cell_rect(const apple2vid_tab *t, canvas *cv, int rx, int ry, int rw, int rh,
                       uint32_t rgb, int a)
 {
@@ -889,15 +1021,17 @@ typedef void (*cell_cb)(const apple2vid_tab *t, canvas *cv, int rx, int ry, int 
                         int bank, int addr);
 static void for_cells(const apple2vid_tab *t, canvas *cv, cell_cb cb)
 {
-    for (int y = 0; y < GH; ) {
+    for (int y = 0; y < t->gh; ) {
         const int m = cell_mode(t, y);
         int cx;
         cellinfo ci;
         cell_at(t, 0, y, &ci);
-        for (cx = 0; cx < GW; cx += ci.rw) {
+        for (cx = 0; cx < t->gw; cx += ci.rw) {
             cell_at(t, cx, y, &ci);
             if (m == APPLE2VID_M_TEXT80 || m == APPLE2VID_M_DLORES || m == APPLE2VID_M_DHIRES)
                 cb(t, cv, ci.rx, ci.ry, ci.rw, ci.rh, ci.own_aux ? 1 : 0, ci.main_addr);
+            else if (m == APPLE2VID_M_SHR)
+                cb(t, cv, ci.rx, ci.ry, ci.rw, ci.rh, 1, ci.aux_addr);
             else
                 cb(t, cv, ci.rx, ci.ry, ci.rw, ci.rh, 0, ci.main_addr);
         }
@@ -924,17 +1058,17 @@ static void draw_overlays(apple2vid_tab *t, canvas *cv)
     if (ov & APPLE2VID_OV_HEAT) for_cells(t, cv, cb_heat);
     if (ov & APPLE2VID_OV_CHANGED) for_cells(t, cv, cb_chg);
     if (ov & APPLE2VID_OV_GRID) {
-        for (int y = 0; y < GH; ) {
+        for (int y = 0; y < t->gh; ) {
             cellinfo ci;
             const int step = 8;
             cell_at(t, 0, y, &ci);
             const int m = ci.mode;
             const int ycap = (t->e_mixed && !is_text(t->e_mode) && y < APPLE2VID_MIXED_LINE)
-                                 ? APPLE2VID_MIXED_LINE : GH;
-            const int cwid = (m == APPLE2VID_M_TEXT80 || m == APPLE2VID_M_DLORES ||
+                                 ? APPLE2VID_MIXED_LINE : t->gh;
+            const int cwid = m == APPLE2VID_M_SHR ? 16 : (m == APPLE2VID_M_TEXT80 || m == APPLE2VID_M_DLORES ||
                               m == APPLE2VID_M_DHIRES) ? 7 : 14;
             const int hstep = (m == APPLE2VID_M_LORES || m == APPLE2VID_M_DLORES) ? 4 : step;
-            for (int x = 0; x < GW; x += cwid)
+            for (int x = 0; x < t->gw; x += cwid)
                 vline(cv, gx(t, x), gy(t, y), gy(t, ycap), 0xFFFFFF, 50);
             for (int yy = y; yy < ycap; yy += hstep)
                 hline(cv, gy(t, yy), 0, cv->w, 0xFFFFFF, 50);
@@ -943,11 +1077,11 @@ static void draw_overlays(apple2vid_tab *t, canvas *cv)
     }
     if ((ov & APPLE2VID_OV_MIXED) && t->e_mixed)
         hline(cv, gy(t, APPLE2VID_MIXED_LINE), 0, cv->w, 0xFF4040, 230);
-    if ((ov & APPLE2VID_OV_BEAM) && t->beam_line >= 0 && t->beam_line < GH) {
+    if ((ov & APPLE2VID_OV_BEAM) && t->beam_line >= 0 && t->beam_line < t->gh) {
         const int y = gy(t, t->beam_line);
         hline(cv, y, 0, cv->w, 0xFFE000, 220);
         if (t->beam_horz >= 25 && t->beam_horz < 65) {
-            const int x = gx(t, (t->beam_horz - 25) * 14);
+            const int x = gx(t, (t->beam_horz - 25) * t->gw / 40);
             fill_rect(cv, x - 1, y - 2, 3, 5, 0xFFE000, 255);
         }
     }
@@ -979,10 +1113,23 @@ static void build_picture(apple2vid_tab *t)
                                          "The Screen view needs a running session.");
             return;
         }
+        const int *r = t->cap->rect;
         t->bw = t->fw; t->bh = t->fh;
+        t->rx = t->ry = 0; t->rw = t->bw; t->rh = t->bh;
+        if (r[2] > 0 && r[3] > 0 && r[0] >= 0 && r[1] >= 0 && r[0] + r[2] <= t->bw &&
+            r[1] + r[3] <= t->bh) {
+            t->rx = r[0]; t->ry = r[1]; t->rw = r[2]; t->rh = r[3];
+            /* the 24 rows of the old modes fill 192 of its 200 lines */
+            if (t->e_mode != APPLE2VID_M_SHR) t->rh = t->rh * GH / APPLE2VID_SHR_H;
+        }
         src = t->frame;
     } else {
-        t->bw = GW; t->bh = GH;
+        if (t->e_mode == APPLE2VID_M_SHR && !t->cap->is_iigs) {
+            why_set(t, "Only the Apple IIgs has super hi-res.");
+            return;
+        }
+        t->bw = t->gw; t->bh = t->gh;
+        t->rx = t->ry = 0; t->rw = t->bw; t->rh = t->bh;
         src = t->dec;
     }
     z = pick_zoom(t);
@@ -1009,8 +1156,10 @@ static void build_tables(apple2vid_tab *t)
     int n = 0;
     char fsz[24];
 
-    for (int i = 0; i < APPLE2VID_SW_COUNT; i++) {
-        const int on = k_sw[i].vf ? (c->vmode & k_sw[i].vf) != 0 : c->altcharset != 0;
+    t->nsw = c->is_iigs ? APPLE2VID_SW_MAX : APPLE2VID_SW_COUNT;
+    for (int i = 0; i < t->nsw; i++) {
+        const int on = k_sw[i].vf ? (c->vmode & k_sw[i].vf) != 0
+                       : i == APPLE2VID_SW_COUNT ? c->shr != 0 : c->altcharset != 0;
         apple2vid_switch *s = &t->sw[i];
         if (!t->sw_have || on != t->sw_prev[i]) s->age = t->sw_have ? 0 : 1000;
         t->sw_prev[i] = on;
@@ -1031,10 +1180,11 @@ static void build_tables(apple2vid_tab *t)
     }
 #define T(...) do { if (n < 10) { snprintf(t->timing_buf[n], sizeof t->timing_buf[n], __VA_ARGS__); \
                                   t->timing_ptr[n] = t->timing_buf[n]; n++; } } while (0)
-    T("Mode\t%s, page %d%s", apple2vid_mode_name(t->e_mode), t->e_page, t->e_mixed ? ", mixed" : "");
+    if (t->e_mode == APPLE2VID_M_SHR) T("Mode\t%s", apple2vid_mode_name(t->e_mode));
+    else T("Mode\t%s, page %d%s", apple2vid_mode_name(t->e_mode), t->e_page, t->e_mixed ? ", mixed" : "");
     T("Cycles per frame\t%u (%u lines)", c->cycles_per_frame, c->lines_per_frame);
     T("Beam\tline %d, horizontal %d", t->beam_line, t->beam_horz);
-    T("Vertical blank\t%s", t->beam_line >= GH ? "yes" : "no");
+    T("Vertical blank\t%s", t->beam_line >= t->gh ? "yes" : "no");
     T("Frame count\t%llu", (unsigned long long)c->frame_count);
     T("Cycles\t%llu", (unsigned long long)c->cycles);
     if (t->have_frame) T("Frame size\t%dx%d", t->fw, t->fh);
@@ -1046,7 +1196,7 @@ static void build_tables(apple2vid_tab *t)
              apple2vid_view_name(t->view), apple2vid_mode_name(t->e_mode), t->e_page,
              t->e_mixed ? ", mixed" : "", t->follow ? "following the screen" : "chosen mode",
              fsz,
-             t->beam_line, t->beam_line >= GH ? " (blanking)" : "");
+             t->beam_line, t->beam_line >= t->gh ? " (blanking)" : "");
 }
 
 /* ---- refresh ---------------------------------------------------------------------------------- */
@@ -1089,7 +1239,7 @@ unsigned apple2vid_tab_refresh(apple2vid_tab *t, int force)
         t->status[0] = '\0';
         return APPLE2VID_TAB_OFF | APPLE2VID_TAB_PICTURE | APPLE2VID_TAB_TABLES;
     }
-    for (int i = 0; i < APPLE2VID_SW_COUNT; i++) if (t->sw_have && t->sw[i].age < 1000) t->sw[i].age++;
+    for (int i = 0; i < t->nsw; i++) if (t->sw_have && t->sw[i].age < 1000) t->sw[i].age++;
     effective(t);
     note_changes(t);
 
@@ -1103,7 +1253,13 @@ unsigned apple2vid_tab_refresh(apple2vid_tab *t, int force)
             sig = fnv(sig, t->cap->main + k_ranges[i].lo, k_ranges[i].len);
             sig = fnv(sig, t->cap->aux + k_ranges[i].lo, k_ranges[i].len);
         }
+        sig = fnv(sig, &t->cap->is_iigs, sizeof(int) * 7);      /* .. rect */
         if (t->ov & APPLE2VID_OV_BEAM) sig = fnv(sig, &t->cap->beam_line, sizeof t->cap->beam_line);
+    }
+    {
+        const int line = t->pdy >= 0 ? t->pdy : t->hdy >= 0 ? t->hdy : 0;
+        if (line != t->pal_line && t->e_mode == APPLE2VID_M_SHR) t->dirty = 1;
+        t->pal_line = line < t->gh ? line : 0;
     }
     fresh = force || t->dirty || sig != t->sig;
     if (fresh || (t->any_heat && (t->ov & (APPLE2VID_OV_HEAT | APPLE2VID_OV_CHANGED)))) {
@@ -1143,7 +1299,7 @@ int apple2vid_tab_switches(const apple2vid_tab *t, const apple2vid_switch **out)
 {
     if (!t || !t->sw_have) { if (out) *out = NULL; return 0; }
     if (out) *out = t->sw;
-    return APPLE2VID_SW_COUNT;
+    return t->nsw;
 }
 int apple2vid_tab_palette(const apple2vid_tab *t, const apple2vid_pal_entry **out)
 {
@@ -1168,7 +1324,7 @@ int apple2vid_tab_text(apple2vid_tab *t, int section, char *dst, int dstsz)
     if (!t || !t->have) { P("The machine is not running.\n"); return n < dstsz ? n : dstsz - 1; }
     switch (section) {
     case APPLE2VID_S_SWITCHES:
-        for (int i = 0; i < APPLE2VID_SW_COUNT; i++) {
+        for (int i = 0; i < t->nsw; i++) {
             const apple2vid_switch *s = &t->sw[i];
             P("%-10s %-3s  age %-4d  on $%04X  off $%04X  %s\n", s->name, s->on ? "on" : "off",
               s->age >= 1000 ? 999 : s->age, s->set_addr, s->clr_addr, s->meaning);

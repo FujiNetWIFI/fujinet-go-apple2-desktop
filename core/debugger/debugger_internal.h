@@ -26,10 +26,17 @@ int apple2debug_wait_stop(apple2debug *d, unsigned gen, int ms);
 void apple2debug_touch(apple2debug *d);
 /* Register names the evaluator knows, for completion. */
 extern const char *const apple2debug_reg_names[];
+extern const char *const apple2debug_reg_names816[];   /* the IIgs's as well */
 /* Label names starting with word (case-insensitive), one per line into dst,
  * at most maxn. Returns the count. */
 int apple2debug_label_completions(apple2debug *d, const char *word, char *dst,
                                   int dstsz, int maxn);
+/* Call fn on the running machine with the engine's lock held; 0 when there is
+ * none. */
+struct dbg_machine;
+int apple2debug_with_machine(apple2debug *d,
+                             void (*fn)(const struct dbg_machine *m, void *user),
+                             void *user);
 /* The video soft switches as text (the `video` command). */
 int apple2debug_video_state(apple2debug *d, char *dst, int dstsz);
 

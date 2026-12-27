@@ -77,6 +77,11 @@ static const char *help_text =
     "accesses only: not opcode or operand fetches, stack pushes/pulls or\n"
     "indirect-pointer fetches.\n";
 
+static const char *help_iigs =
+    "On the IIgs an address has 24 bits: $E12000 or E1/2000; $2000 is bank 00.\n"
+    "More registers: d dbr, and the flags mf xf ef. The banks above are the\n"
+    "Apple II part of the memory, whatever the memory map shows.\n";
+
 static char *next_tok(char **p)
 {
     char *s = *p, *t;
@@ -145,10 +150,22 @@ static int range(apple2debug *d, outbuf *o, char *tok, long *a, long *b)
     return 0;
 }
 
+static int is_iigs(apple2debug *d) { return apple2debug_addr_digits(d) == 6; }
+
 static void show_regs(apple2debug *d, outbuf *o)
 {
     apple2debug_cpu c;
     apple2debug_cpu_get(d, &c);
+    if (c.is_65816) {
+        out(o, "PC=%06X SP=%04X A=%04X X=%04X Y=%04X D=%04X DBR=%02X P=%02X  65816%s%s\n",
+            c.pc, c.sp, c.a, c.x, c.y, c.d, c.dbr, c.p,
+            c.ef ? " (emulation)" : "", c.jammed ? " STOPPED" : "");
+        out(o, "flags %c%c%c%c%c%c%c%c %c  line %d  frame %u  cycles %llu\n",
+            c.nf ? 'N' : '-', c.vf ? 'V' : '-', c.mf ? 'M' : '-', c.xf ? 'X' : '-',
+            c.df ? 'D' : '-', c.if_ ? 'I' : '-', c.zf ? 'Z' : '-', c.cf ? 'C' : '-',
+            c.ef ? 'E' : '-', c.line, c.frame, (unsigned long long)c.cycles);
+        return;
+    }
     out(o, "PC=%04X SP=%04X A=%02X X=%02X Y=%02X P=%02X  %s%s\n", c.pc, c.sp,
         c.a, c.x, c.y, c.p, c.is_65c02 ? "65C02" : "6502",
         c.jammed ? " JAMMED" : "");
@@ -158,11 +175,12 @@ static void show_regs(apple2debug *d, outbuf *o)
         (unsigned long long)c.cycles);
 }
 
-static void dump(outbuf *o, uint16_t addr, const uint8_t *b, int n)
+static void dump(outbuf *o, uint32_t addr, int digits, const uint8_t *b, int n)
 {
     int i, j;
     for (i = 0; i < n; i += 16) {
-        out(o, "%04X ", (uint16_t)(addr + i));
+        out(o, "%0*X ", digits,
+            (addr + (uint32_t)i) & (digits == 6 ? 0xFFFFFF : 0xFFFF));
         for (j = 0; j < 16; j++) {
             if (j < n - i)
                 out(o, " %02X", b[i + j]);
@@ -176,14 +194,15 @@ static void dump(outbuf *o, uint16_t addr, const uint8_t *b, int n)
     }
 }
 
-static int reg_by_name(const char *n)
+static int reg_by_name(apple2debug *d, const char *n)
 {
     static const struct { const char *name; int reg; } map[] = {
         {"pc", APPLE2_REG_PC}, {"sp", APPLE2_REG_SP}, {"a", APPLE2_REG_A},
         {"x", APPLE2_REG_X}, {"y", APPLE2_REG_Y}, {"p", APPLE2_REG_P},
         {"nf", APPLE2_FLAG_N}, {"vf", APPLE2_FLAG_V}, {"bf", APPLE2_FLAG_B},
         {"df", APPLE2_FLAG_D}, {"if", APPLE2_FLAG_I}, {"zf", APPLE2_FLAG_Z},
-        {"cf", APPLE2_FLAG_C},
+        {"cf", APPLE2_FLAG_C}, {"d", APPLE2_REG_D}, {"dbr", APPLE2_REG_DBR},
+        {"mf", APPLE2_FLAG_M}, {"xf", APPLE2_FLAG_X}, {"ef", APPLE2_FLAG_E},
     };
     char low[8];
     size_t i;
@@ -193,7 +212,7 @@ static int reg_by_name(const char *n)
     low[i] = '\0';
     for (i = 0; i < sizeof map / sizeof map[0]; i++)
         if (!strcmp(map[i].name, low))
-            return map[i].reg;
+            return map[i].reg >= APPLE2_REG_D && !is_iigs(d) ? -1 : map[i].reg;
     return -1;
 }
 
@@ -201,6 +220,7 @@ static void list_breaks(apple2debug *d, outbuf *o)
 {
     apple2debug_breakpoint bp[128];
     int n = apple2debug_breakpoint_list(d, bp, 128), i;
+    const int w = apple2debug_addr_digits(d);
     if (!n) {
         out(o, "no breakpoints\n");
         return;
@@ -211,10 +231,10 @@ static void list_breaks(apple2debug *d, outbuf *o)
         if (bp[i].type & APPLE2DEBUG_BP_READ)  strcat(kinds, "r");
         if (bp[i].type & APPLE2DEBUG_BP_WRITE) strcat(kinds, "w");
         if (bp[i].start == bp[i].end)
-            out(o, "#%d %-3s $%04X", bp[i].id, kinds, bp[i].start);
+            out(o, "#%d %-3s $%0*X", bp[i].id, kinds, w, bp[i].start);
         else
-            out(o, "#%d %-3s $%04X-$%04X", bp[i].id, kinds, bp[i].start,
-                bp[i].end);
+            out(o, "#%d %-3s $%0*X-$%0*X", bp[i].id, kinds, w, bp[i].start,
+                w, bp[i].end);
         out(o, "%s%s%s  hits %u\n", bp[i].enabled ? "" : " (disabled)",
             bp[i].condition[0] ? " if " : "", bp[i].condition, bp[i].hits);
     }
@@ -233,7 +253,7 @@ static void add_bp(apple2debug *d, outbuf *o, int type, char *args)
     }
     if (range(d, o, t, &a, &b))
         return;
-    id = apple2debug_breakpoint_add(d, type, (uint16_t)a, (uint16_t)b,
+    id = apple2debug_breakpoint_add(d, type, (uint32_t)a, (uint32_t)b,
                                   rest_of(args), err, sizeof err);
     if (id < 0)
         out(o, "error: %s\n", err);
@@ -261,7 +281,7 @@ static int bp_ids(apple2debug *d, outbuf *o, char *tok, int *ids, int max)
         }
     if (tok[0] != '#')
         for (i = 0; i < n && count < max; i++)
-            if (bp[i].start == (uint16_t)v)
+            if (bp[i].start == ((uint32_t)v & apple2debug_addr_mask(d)))
                 ids[count++] = bp[i].id;
     return count;
 }
@@ -272,16 +292,17 @@ static void show_stop(apple2debug *d, outbuf *o)
     char why[128];
     apple2debug_line l;
     int pc = -1, pcl;
+    const int w = apple2debug_addr_digits(d);
 
     apple2debug_stop_reason(d, why, sizeof why, &pc);
     if (pc < 0) {
         out(o, "running\n");
         return;
     }
-    if (apple2debug_disassemble(d, (uint16_t)pc, &l, 1, &pcl) == 1)
-        out(o, "%s  $%04X  %s\n", why, pc, l.disasm);
+    if (apple2debug_disassemble(d, (uint32_t)pc, &l, 1, &pcl) == 1)
+        out(o, "%s  $%0*X  %s\n", why, w, pc, l.disasm);
     else
-        out(o, "%s  $%04X\n", why, pc);
+        out(o, "%s  $%0*X\n", why, w, pc);
 }
 
 /* Issue an execution command, and say where it ended up. */
@@ -301,7 +322,7 @@ static void run_cmd(apple2debug *d, outbuf *o, const char *cmd, long n, long v)
     else if (!strcmp(cmd, "out"))
         apple2debug_step_out(d);
     else if (!strcmp(cmd, "runto"))
-        apple2debug_run_to(d, (uint16_t)v);
+        apple2debug_run_to(d, (uint32_t)v);
     else if (!strcmp(cmd, "scanline"))
         apple2debug_scanline(d, (int)n);
     else
@@ -334,6 +355,8 @@ int apple2debug_command(apple2debug *d, const char *command, char *dst, int dsts
 
     if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) {
         out(&o, "%s", help_text);
+        if (is_iigs(d))
+            out(&o, "%s", help_iigs);
     } else if (!strcmp(cmd, "step") || !strcmp(cmd, "s")) {
         char *t = next_tok(&p);
         v = 1;
@@ -402,13 +425,14 @@ int apple2debug_command(apple2debug *d, const char *command, char *dst, int dsts
             for (i = 0; i < 16; i++)
                 bin[i] = (char)('0' + ((v >> (15 - i)) & 1));
             bin[16] = '\0';
-            out(&o, "$%04lX  %ld  %%%s\n", (unsigned long)v & 0xffff, v, bin);
+            out(&o, "$%04lX  %ld  %%%s\n",
+                (unsigned long)v & (v > 0xffff ? 0xffffffff : 0xffff), v, bin);
         }
     } else if (!strcmp(cmd, "regs") || !strcmp(cmd, "r")) {
         show_regs(d, &o);
     } else if (!strcmp(cmd, "set")) {
         char *r = next_tok(&p);
-        int reg = r ? reg_by_name(r) : -1;
+        int reg = r ? reg_by_name(d, r) : -1;
         if (reg < 0) {
             out(&o, "usage: set <reg> <expr>\n");
         } else if (eval(d, &o, rest_of(p), &v) == 0) {
@@ -440,8 +464,8 @@ int apple2debug_command(apple2debug *d, const char *command, char *dst, int dsts
             out(&o, "%s ($FF where the bank has nothing)\n",
                 apple2debug_bank_name(bank));
         }
-        apple2debug_read_bank(d, bank, (uint16_t)v, buf, (int)w);
-        dump(&o, (uint16_t)v, buf, (int)w);
+        apple2debug_read_bank(d, bank, (uint32_t)v, buf, (int)w);
+        dump(&o, (uint32_t)v, bank ? 4 : apple2debug_addr_digits(d), buf, (int)w);
     } else if (!strcmp(cmd, "poke")) {
         int bank, n = 0;
         char *t = bank_tok(&p, &bank), *b;
@@ -455,16 +479,17 @@ int apple2debug_command(apple2debug *d, const char *command, char *dst, int dsts
         while ((b = next_tok(&p)) != NULL) {
             if (eval(d, &o, b, &w))
                 return o.len;
-            apple2debug_write_bank(d, bank, (uint16_t)(v + n), (uint8_t)w);
+            apple2debug_write_bank(d, bank, (uint32_t)(v + n), (uint8_t)w);
             n++;
         }
-        out(&o, "%d byte%s at %s%s$%04lX\n", n, n == 1 ? "" : "s",
+        out(&o, "%d byte%s at %s%s$%0*lX\n", n, n == 1 ? "" : "s",
             bank ? apple2debug_bank_prefix(bank) : "", bank ? ":" : "",
-            (unsigned long)v & 0xffff);
+            bank ? 4 : apple2debug_addr_digits(d),
+            (unsigned long)v & (bank ? 0xffff : apple2debug_addr_mask(d)));
     } else if (!strcmp(cmd, "bank") || !strcmp(cmd, "banks")) {
         int b;
         for (b = APPLE2_BANK_CURRENT; b < APPLE2_BANK_COUNT; b++) {
-            uint16_t lo = 0, hi = 0xFFFF;
+            uint32_t lo = 0, hi = 0xFFFF;
             const char *pre = apple2debug_bank_prefix(b);
             apple2debug_bank_range(d, b, &lo, &hi);
             out(&o, "%-6s %-38s $%04X-$%04X  %s\n", *pre ? pre : "(cpu)",
@@ -510,7 +535,7 @@ int apple2debug_command(apple2debug *d, const char *command, char *dst, int dsts
         char *t = next_tok(&p), *n = next_tok(&p);
         if (!t || eval(d, &o, t, &v))
             return o.len;
-        apple2debug_set_label(d, (uint16_t)v, n);
+        apple2debug_set_label(d, (uint32_t)v & apple2debug_addr_mask(d), n);
     } else if (!strcmp(cmd, "labels") || !strcmp(cmd, "symbols")) {
         char msg[300];
         char *f = rest_of(p);
@@ -537,13 +562,14 @@ int apple2debug_command(apple2debug *d, const char *command, char *dst, int dsts
                 apple2debug_bank_name(bank));
             return o.len;
         }
-        cnt = apple2debug_disassemble_bank(d, bank, (uint16_t)v, lines, (int)w, &pcl);
+        cnt = apple2debug_disassemble_bank(d, bank, (uint32_t)v, lines, (int)w, &pcl);
         for (i = 0; i < cnt; i++) {
             if (lines[i].label[0])
                 out(&o, "%s:\n", lines[i].label);
-            out(&o, "%c%c%04X  %-12s %-22s%s%s\n", lines[i].is_pc ? '>' : ' ',
+            out(&o, "%c%c%0*X  %-12s %-22s%s%s\n", lines[i].is_pc ? '>' : ' ',
                 lines[i].has_breakpoint ? (lines[i].breakpoint_enabled ? '*' : 'o') : ' ',
-                lines[i].address, lines[i].bytes, lines[i].disasm,
+                bank ? 4 : apple2debug_addr_digits(d), lines[i].address,
+                lines[i].bytes, lines[i].disasm,
                 lines[i].comment[0] ? "; " : "", lines[i].comment);
         }
     } else if (!strcmp(cmd, "watch")) {
@@ -577,7 +603,7 @@ int apple2debug_command(apple2debug *d, const char *command, char *dst, int dsts
         char *t = bank_tok(&p, &bank);
         int kind = APPLE2SEARCH_HEX, n = 0, flags = 0;
         uint8_t pat[APPLE2SEARCH_MAX], mask;
-        uint16_t hit[32];
+        uint32_t hit[32];
         char fbuf[160];
         int cnt, i;
         if (t && !strcmp(t, "text")) { kind = APPLE2SEARCH_TEXT; t = rest_of(p); }
@@ -590,7 +616,8 @@ int apple2debug_command(apple2debug *d, const char *command, char *dst, int dsts
             out(&o, "find [hex] <bytes> | find text <string>\n");
             return o.len;
         }
-        cnt = apple2debug_search_bank(d, bank, pat, n, mask, flags, 0, 0xFFFF, hit, 32);
+        cnt = apple2debug_search_bank(d, bank, pat, n, mask, flags, 0,
+                                      apple2debug_addr_mask(d), hit, 32);
         if (bank != APPLE2_BANK_CURRENT && !apple2debug_bank_valid(d, bank))
             out(&o, "%s: not present on this machine\n", apple2debug_bank_name(bank));
         else if (cnt < 0)
@@ -598,7 +625,7 @@ int apple2debug_command(apple2debug *d, const char *command, char *dst, int dsts
         else if (!cnt)
             out(&o, "not found\n");
         else
-            for (i = 0; i < cnt; i++) out(&o, "$%04X\n", hit[i]);
+            for (i = 0; i < cnt; i++) out(&o, "$%0*X\n", bank ? 4 : apple2debug_addr_digits(d), hit[i]);
     } else if (!strcmp(cmd, "trace")) {
         char *t = next_tok(&p);
         if (t && !strcmp(t, "on")) {
@@ -621,7 +648,7 @@ int apple2debug_command(apple2debug *d, const char *command, char *dst, int dsts
                     apple2debug_trace_enabled(d) ? "on" : "off",
                     apple2debug_is_attached(d) ? "" : " (it records while attached)");
             for (i = n - 1; i >= 0; i--) {
-                char line[96];
+                char line[128];
                 apple2debug_trace_format(&tr[i], line, sizeof line);
                 out(&o, "%10llu %3d  %s\n", (unsigned long long)tr[i].cycles,
                     tr[i].line, line);
@@ -686,6 +713,11 @@ int apple2debug_completions(apple2debug *d, const char *prefix, char *dst,
     for (i = 0; apple2debug_reg_names[i]; i++)
         if (n && !strncmp(apple2debug_reg_names[i], word, n)) {
             out(&o, "%s\n", apple2debug_reg_names[i]);
+            count++;
+        }
+    for (i = 0; is_iigs(d) && apple2debug_reg_names816[i]; i++)
+        if (n && !strncmp(apple2debug_reg_names816[i], word, n)) {
+            out(&o, "%s\n", apple2debug_reg_names816[i]);
             count++;
         }
     if (n && o.len < o.cap - 1)

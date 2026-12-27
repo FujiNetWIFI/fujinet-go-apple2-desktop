@@ -1,6 +1,6 @@
 /*
  * The emulator display on the GPU: a QRhiWidget that keeps one texture the
- * size of the frame (560x384 or 640x400, rebuilt when a VidHD card switches
+ * size of the frame (560x384, 640x400 or the IIgs's, rebuilt when a VidHD card switches
  * it) and draws one textured quad, only when the session has published a new
  * frame (see FrameFeed). Qt picks Vulkan, Metal, D3D or OpenGL for it; the
  * scaling, aspect and filtering all happen on the GPU.
@@ -20,6 +20,7 @@
 
 #include "DisplayView.h"
 #include "FrameFeed.h"
+#include "MouseGrab.h"
 #include "apple2session.h"
 
 class DisplayWidget : public QRhiWidget, public DisplayView {
@@ -31,6 +32,7 @@ public:
     QWidget *widget() override { return this; }
     void setAspectMode(int mode) override;
     void setSmooth(bool smooth) override;
+    MouseGrab &mouse() override { return m_mouse; }
 
 protected:
     void initialize(QRhiCommandBuffer *cb) override;
@@ -38,6 +40,10 @@ protected:
     void releaseResources() override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *e) override { m_mouse.move(e); }
+    void mousePressEvent(QMouseEvent *e) override { setFocus(); m_mouse.press(e); }
+    void mouseReleaseEvent(QMouseEvent *e) override { m_mouse.release(e); }
+    void leaveEvent(QEvent *) override { m_mouse.leave(); }
     void showEvent(QShowEvent *) override;
     void hideEvent(QHideEvent *) override;
     bool event(QEvent *e) override;
@@ -53,6 +59,7 @@ private:
 
     apple2session *m_session;
     FrameFeed *m_feed;
+    MouseGrab m_mouse{ m_session, this };
     /* The session writes tightly-packed XRGB8888 rows straight in here (one
      * copy), sized for the largest geometry. */
     std::vector<uint32_t> m_frame;

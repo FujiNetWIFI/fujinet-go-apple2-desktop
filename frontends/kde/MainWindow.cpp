@@ -11,6 +11,7 @@
 
 #include <QApplication>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QStatusBar>
@@ -18,6 +19,7 @@
 #include "DisplayView.h"
 #include "controllers/ControllersWindow.h"
 #include "DisplayWidget.h"
+#include "MouseGrab.h"
 #include "SoftDisplayWidget.h"
 #include "debugger/DebuggerWindow.h"
 #include "FujiNetWindows.h"
@@ -45,6 +47,7 @@ MainWindow::MainWindow(apple2session *session, QWidget *parent)
 
     buildMenus();
     applyDisplaySettings();
+    watchMouse();
     m_display->widget()->setFocus();
 
     /* One timer for the news the other threads leave: the gamepad thread
@@ -119,6 +122,8 @@ void MainWindow::changeEvent(QEvent *event)
     if (event->type() == QEvent::ActivationChange && !isActiveWindow() &&
         !apple2ControllersActive())
         apple2session_release_all(m_session);
+    if (event->type() == QEvent::ActivationChange && !isActiveWindow())
+        m_display->mouse().setCaptured(false);
 }
 
 /* A changed machine option restarts the session; the Input tab's changes apply
@@ -163,16 +168,59 @@ void MainWindow::useSoftwareDisplay()
     m_display = soft;
     setCentralWidget(soft);   /* deletes the GPU display, which stops its feed */
     applyDisplaySettings();
+    watchMouse();
     soft->setFocus();
 }
 
 void MainWindow::restartSession()
 {
     apple2session_start_opts opts;
+    m_display->mouse().setCaptured(false);
     apple2session_stop(m_session);
     apple2session_default_opts(m_session, &opts);
     if (apple2session_start(m_session, &opts) != 0)
         status(QString::fromUtf8(apple2session_last_error(m_session)));
+}
+
+void MainWindow::watchMouse()
+{
+    m_display->mouse().changed = [this](bool on) {
+        if (on)
+            status(QStringLiteral("Mouse captured: Ctrl+End or the middle button lets it go"));
+        else
+            statusBar()->clearMessage();
+    };
+}
+
+/* The IIgs's own drives and what is in them, as the menu opens. */
+void MainWindow::fillDisksMenu()
+{
+    m_disks->clear();
+    for (int i = 0; i < APPLE2_IIGS_DRIVES; ++i) {
+        const QString disk = QString::fromUtf8(apple2session_iigs_disk(m_session, i));
+        QMenu *drive = m_disks->addMenu(
+            QStringLiteral("%1: %2").arg(QString::fromUtf8(apple2session_iigs_drive_name(i)),
+                                         disk.isEmpty() ? QStringLiteral("empty")
+                                                        : QFileInfo(disk).fileName()));
+        drive->addAction(QStringLiteral("&Insert…"), this, [this, i] { insertDisk(i); });
+        drive->addAction(QStringLiteral("&Eject"), this,
+                         [this, i] { apple2session_iigs_set_disk(m_session, i, ""); })
+            ->setEnabled(!disk.isEmpty());
+    }
+}
+
+void MainWindow::insertDisk(int drive)
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QString::fromUtf8(apple2session_iigs_drive_name(drive)), QString(),
+        QStringLiteral("Disk images (*.2mg *.po *.dsk *.do *.nib *.woz *.hdv *.img);;"
+                       "All files (*)"));
+    if (path.isEmpty())
+        return;
+    if (apple2session_iigs_set_disk(m_session, drive, path.toUtf8().constData()) != 0)
+        status(QString::fromUtf8(apple2session_last_error(m_session)));
+    else if (apple2session_iigs_drive_is_hd(drive))
+        status(QStringLiteral("Power cycle to use the hard disk"));
 }
 
 void MainWindow::importDiskImage()
@@ -238,6 +286,11 @@ void MainWindow::buildMenus()
                      &MainWindow::importDiskImage);
     media->addAction(QStringLiteral("Import System &ROMs…"), this,
                      &MainWindow::importSystemRoms);
+    m_disks = media->addMenu(QStringLiteral("Apple &IIgs Drives"));
+    connect(media, &QMenu::aboutToShow, this, [this] {
+        m_disks->menuAction()->setVisible(apple2session_is_iigs(m_session));
+        fillDisksMenu();
+    });
 
     QMenu *fujinet = menuBar()->addMenu(QStringLiteral("&FujiNet"));
     fujinet->addAction(QStringLiteral("&Configuration…"), this,
@@ -286,7 +339,7 @@ void MainWindow::buildMenus()
             QStringLiteral(
                 "<b>FujiNet Go Apple II</b> %1<br><br>"
                 "Self-contained Apple II with built-in FujiNet.<br>"
-                "Emulation by AppleWin; FujiNet runs in-process over "
+                "Emulation by AppleWin and KEGS; FujiNet runs in-process over "
                 "SmartPort-over-SLIP.<br><br>"
                 "Copyright © 2026 Thomas Cherryhomes<br>"
                 "GPL-3.0-or-later &middot; "

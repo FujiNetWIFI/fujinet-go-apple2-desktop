@@ -38,6 +38,7 @@
 #include <thread>
 #include <vector>
 
+#include "bus.h"
 #include "fnSystem.h"
 
 extern void main_setup(int argc, char* argv[]);
@@ -655,6 +656,9 @@ FUJINET_ENTRY bool fujinet_desktop_start_runtime(
 
             fn_service_loop(nullptr);
             main_shutdown_handler();
+            /* The devices outlive a restart and would keep their SmartPort
+             * IDs, but the next INIT scan only numbers devices without one. */
+            SYSTEM_BUS.resetAllBusIDs();
             fnSystem.clear_shutdown_request();
             stop_log_capture();
 

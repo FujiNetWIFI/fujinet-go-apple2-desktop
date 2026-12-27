@@ -4,7 +4,7 @@ A self-contained Apple II with FujiNet built in. One shared C session core
 plus four native frontends: GTK4/libadwaita on GNOME, Qt6 Widgets on KDE,
 AppKit on macOS and Win32 on Windows.
 
-Emulation is AppleWin's libretro core. FujiNet is not a subprocess: the
+Emulation is AppleWin's libretro core, and KEGS for the Apple IIgs. FujiNet is not a subprocess: the
 firmware is built as a shared library, `dlopen`'d into the process, and joined
 to the emulator over loopback TCP 1985 as a SmartPort-over-SLIP device in
 slot 7 — the slot the Apple //e autostart ROM scans before the Disk ][ in
@@ -29,6 +29,16 @@ searchable Help, and the Help buttons in Preferences, the debugger and the
 console log open the topic for what they show. The text is
 [data/help/help.md](data/help/help.md), which GitHub shows as it is; the build
 embeds it and every frontend lays it out natively.
+
+## Apple IIgs
+
+**Model ▸ Apple IIgs** runs a IIgs on KEGS: 1, 2.8, 8, 16, 32, 64 or 128 MHz or
+unlimited, 0 to 14 MB of expansion memory, ROM 01 (embedded) or ROM 03 (import
+your own), super hi-res with or without the border, Ensoniq sound, the ADB
+keyboard (left Alt is Command, right Alt is Option) and mouse (click the picture;
+Ctrl+End lets go), a saved battery RAM and clock, and two each of 3.5", 5.25" and hard
+disk drives. FujiNet is in slot 7 and answers standard and extended SmartPort
+calls, so GS/OS can use its disks. The debugger is a 65816 one while a IIgs runs.
 
 ## External FujiNet
 
@@ -65,6 +75,7 @@ them the FujiNet web UI opens in the system browser.
 | `WITH_APPLE_ROMS` | `ON` | Embed the Apple II system ROMs (see `COMPLIANCE.md`). |
 | `APPLEWIN_SRC` | — | Build against an out-of-tree AppleWin checkout instead of the pinned submodule. |
 | `FUJINET_SRC` | — | Likewise for the FujiNet firmware. |
+| `KEGS_SRC` | — | Likewise for the repository that carries KEGS. |
 | `APPLEWIN_RESTAGE` | `OFF` | Re-stage AppleWin — how to pick up uncommitted edits in an `APPLEWIN_SRC` checkout. |
 
 Developing against local checkouts:
@@ -106,6 +117,8 @@ licensed.
   AppleWin looks ROMs up by exact filename, so keep the names
   (`Apple2e_Enhanced.rom`, `DISK2.rom`, …). FujiNet still works with no ROMs
   at all — its SmartPort card firmware is not Apple's and stays embedded.
+  An Apple IIgs ROM is recognised by its size (128 KB ROM 01, 256 KB ROM 03),
+  whatever its name.
   This is for anyone who cannot embed Apple's firmware under their own
   packaging policy (a Linux distribution, most notably); CI keeps it built
   and tested via the `linux` job's `build-noroms` step even though nothing
@@ -264,14 +277,15 @@ goes out.
 ## Layout
 
 ```
-cmake/        dependency provisioning, AppleWin staging, FujiNet runtime
+cmake/        dependency provisioning, AppleWin and KEGS staging, FujiNet runtime
 core/
   include/    apple2session.h -- THE frontend contract
   applewin/   the libretro host; the only TU that includes AppleWin headers
+  iigs/       the KEGS host, its SmartPort card and SLIP listener, the ROM
   src/        session, pacing, settings, paths, input, audio, gamepad, FujiNet
   tests/      ctest suite
 frontends/    one directory per native toolkit
-tools/        AppleWin staging patches, FujiNet build recipe, icons, debugger font
+tools/        AppleWin and KEGS staging patches, FujiNet build recipe, icons, debugger font
 third_party/  pinned submodules
 ```
 

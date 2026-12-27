@@ -23,17 +23,17 @@ extern "C" {
 
 /* "lo..hi", "lo-hi" (plain numbers or labels on both sides), or one
  * expression (an address, label, label+3, [ptr]). A bare token of 1-4 hex
- * digits ("C000") is hex unless it names a label; "$C000" and expressions
+ * digits (1-6 on the IIgs, or "E1/2000") is hex unless it names a label; "$C000" and expressions
  * work as in the console. Returns 1 and fills lo and hi (inclusive,
  * lo <= hi), 0 if the text means nothing. */
-int apple2sym_parse_range(apple2debug *d, const char *text, uint16_t *lo,
-                         uint16_t *hi);
+int apple2sym_parse_range(apple2debug *d, const char *text, uint32_t *lo,
+                         uint32_t *hi);
 
 /* Like apple2sym_parse_range, with an optional bank prefix ("aux:$0400",
  * "rom:FA62-FA70", "lc2:$D000.."): *bank is APPLE2_BANK_CURRENT without one.
  * apple2sym_parse_range does not take a prefix (it fails on one). */
 int apple2sym_parse_range_bank(apple2debug *d, const char *text, int *bank,
-                               uint16_t *lo, uint16_t *hi);
+                               uint32_t *lo, uint32_t *hi);
 
 /* ---- watches ---- */
 #define APPLE2WATCH_MAX 64
@@ -50,11 +50,11 @@ unsigned apple2watch_generation(void);
  * shows its first 8 bytes. Returns the length. */
 int  apple2watch_format(apple2debug *d, int index, char *dst, int dstsz);
 /* The range a watch covers (for "show in Memory"). 1 if it resolves. */
-int  apple2watch_range(apple2debug *d, int index, uint16_t *lo, uint16_t *hi);
+int  apple2watch_range(apple2debug *d, int index, uint32_t *lo, uint32_t *hi);
 /* Same, also giving the watch's bank (APPLE2_BANK_CURRENT unless it was typed
  * with a prefix such as "aux:$0400"; apple2watch_format shows the prefix). */
-int  apple2watch_range_bank(apple2debug *d, int index, int *bank, uint16_t *lo,
-                            uint16_t *hi);
+int  apple2watch_range_bank(apple2debug *d, int index, int *bank, uint32_t *lo,
+                            uint32_t *hi);
 
 /* ---- memory search ---- */
 enum { APPLE2SEARCH_HEX = 0, APPLE2SEARCH_TEXT };

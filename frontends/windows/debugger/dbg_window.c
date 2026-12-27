@@ -1,5 +1,5 @@
 /*
- * Debugger window (Win32) over the 6502 debugger engine, via
+ * Debugger window (Win32) over the debugger engine, via
  * core/include/apple2debug.h. Mirrors the GNOME, Qt and Astrocade debuggers
  * tab for tab -- Console, Disassembly, Memory, Breakpoints, Watches, Slots &
  * I/O, Trace, History, Video, FujiNet -- built from plain common controls,
@@ -165,8 +165,8 @@ static const struct { const char *name, *label; } k_tabs[TAB_COUNT] = {
     { "trace", "Trace" }, { "history", "History" }, { "video", "Video" }, { "fujinet", "FujiNet" },
 };
 
-#define NREGS 6             /* the editable registers: PC SP A X Y P */
-#define NCHECKS 7           /* the flags in P: N V B D I Z C (bit 5 is unused) */
+#define NREGS APPLE2DEBUG_REGS_MAX      /* the most editable registers and flags; */
+#define NCHECKS APPLE2DEBUG_FLAGS_MAX   /* nregs and nchecks are this machine's */
 #define NSAVE 3
 
 enum {
@@ -208,6 +208,8 @@ typedef struct {
 
     /* the registers strip, under the tabs */
     HWND reg_label[NREGS], reg[NREGS], chk[NCHECKS], beam;
+    apple2debug_regval regv[NREGS], flagv[NCHECKS];
+    int nregs, nchecks, reg_digits;
     int strip_rows;             /* register rows the strip's last layout used */
 
     /* memory */
@@ -218,7 +220,7 @@ typedef struct {
     int bank_sig;               /* which banks the chooser lists (a bit each), -1 until built */
     int mem_top;                /* the dump's first address */
     int mem_hl;                 /* a highlighted range (Go to, Find, a watch) */
-    uint16_t mem_hl_lo, mem_hl_hi;
+    int mem_hl_lo, mem_hl_hi;
     uint8_t mem_buf[MEM_BYTES]; /* what the dump shows */
     int mem_first;              /* the dump's first visible text line */
     int mem_follow;             /* scroll the highlight into view on the next refresh */
@@ -288,15 +290,12 @@ typedef struct {
 
 static debugger *g_dbg;
 
-/* The editable registers, in the order the strip lays them out. */
-static const char *const k_reg_names[NREGS] = { "PC", "SP", "A", "X", "Y", "P" };
-static const int k_reg_ids[NREGS] = { APPLE2_REG_PC, APPLE2_REG_SP, APPLE2_REG_A, APPLE2_REG_X, APPLE2_REG_Y,
-                                      APPLE2_REG_P };
-
-/* The check boxes: the flags in P, high bit first. */
-static const char *const k_chk_names[NCHECKS] = { "N", "V", "B", "D", "I", "Z", "C" };
-static const int k_chk_ids[NCHECKS] = { APPLE2_FLAG_N, APPLE2_FLAG_V, APPLE2_FLAG_B, APPLE2_FLAG_D, APPLE2_FLAG_I,
-                                        APPLE2_FLAG_Z, APPLE2_FLAG_C };
+/* Hex digits of an address on this machine, and what a longer one adds to the
+ * columns laid out for four. */
+static int addr_digits(debugger *d) { return apple2debug_addr_digits(d->dbg); }
+static int addr_extra(debugger *d) { return addr_digits(d) - 4; }
+static int addr_max(debugger *d) { return (int)apple2debug_addr_mask(d->dbg); }
+static int mem_last(debugger *d);
 
 static const char *const k_save_kinds[NSAVE] = { "dis", "mem", "regs" };
 static const char *const k_save_titles[NSAVE] = { "Disassembly ($0000-$FFFF)...", "Memory (the 64K the CPU sees)...",
@@ -389,14 +388,14 @@ static int resolve_addr(debugger *d, const char *text, char *err, int errsz)
     }
     err[0] = '\0';
     a = apple2debug_label_address(d->dbg, s);
-    if (a >= 0) return a & 0xFFFF;
+    if (a >= 0) return a;
     v = strtol(s, &end, 16);
-    if (end != s && !*end && *s != '-' && *s != '+') return (int)(v & 0xFFFF);
+    if (end != s && !*end && *s != '-' && *s != '+') return (int)(v & addr_max(d));
     if (apple2debug_eval(d->dbg, s, &v, err, errsz) != 0) {
         if (!err[0]) snprintf(err, (size_t)errsz, "Not an address or label");
         return -1;
     }
-    return (int)(v & 0xFFFF);
+    return (int)(v & addr_max(d));
 }
 
 /* A range field: "lo-hi" or "lo..hi" (bare digits hex, as the dumps show
@@ -411,7 +410,7 @@ static int hex_only(const char *t, size_t n)
     return 1;
 }
 
-static int parse_range_ui(debugger *d, const char *text, uint16_t *lo, uint16_t *hi, char *err, int errsz)
+static int parse_range_ui(debugger *d, const char *text, uint32_t *lo, uint32_t *hi, char *err, int errsz)
 {
     char buf[128], *s, *sep = NULL;
     size_t split_len = 1;
@@ -431,9 +430,9 @@ static int parse_range_ui(debugger *d, const char *text, uint16_t *lo, uint16_t 
         left = strip(left);
         right = strip(right);
         if (hex_only(left, strlen(left)) && hex_only(right, strlen(right))) {
-            long x = strtol(left, NULL, 16) & 0xFFFF, y = strtol(right, NULL, 16) & 0xFFFF;
-            *lo = (uint16_t)(x < y ? x : y);
-            *hi = (uint16_t)(x < y ? y : x);
+            long x = strtol(left, NULL, 16) & addr_max(d), y = strtol(right, NULL, 16) & addr_max(d);
+            *lo = (uint32_t)(x < y ? x : y);
+            *hi = (uint32_t)(x < y ? y : x);
             return 1;
         }
         *sep = split_len == 2 ? '.' : '-';          /* put the text back for the engine */
@@ -445,7 +444,7 @@ static int parse_range_ui(debugger *d, const char *text, uint16_t *lo, uint16_t 
     }
     a = resolve_addr(d, s, err, errsz);
     if (a < 0) return 0;
-    *lo = *hi = (uint16_t)a;
+    *lo = *hi = (uint32_t)a;
     return 1;
 }
 
@@ -739,30 +738,47 @@ static void refresh_status(debugger *d)
     InvalidateRect(d->status, NULL, TRUE);
 }
 
+static void layout(debugger *d);
+
+/* The strip's registers and flags as the CPU has them now; 1 when they are
+ * another CPU's and the strip must be laid out again. */
+static int sync_regs(debugger *d)
+{
+    int i;
+    d->nregs = apple2debug_registers(d->dbg, d->regv);
+    d->nchecks = apple2debug_flags(d->dbg, d->flagv);
+    if (d->reg_digits == addr_digits(d)) return 0;
+    d->reg_digits = addr_digits(d);
+    for (i = 0; i < NREGS; i++) {
+        if (i < d->nregs) SetWindowTextA(d->reg_label[i], d->regv[i].name);
+        ShowWindow(d->reg_label[i], i < d->nregs ? SW_SHOW : SW_HIDE);
+        ShowWindow(d->reg[i], i < d->nregs ? SW_SHOW : SW_HIDE);
+    }
+    for (i = 0; i < NCHECKS; i++) {
+        if (i < d->nchecks) SetWindowTextA(d->chk[i], d->flagv[i].name);
+        ShowWindow(d->chk[i], i < d->nchecks ? SW_SHOW : SW_HIDE);
+    }
+    return 1;
+}
+
 static void refresh_cpu(debugger *d)
 {
     apple2debug_cpu c;
     char buf[96];
     int i;
     apple2debug_cpu_get(d->dbg, &c);
-    {
-        const int v[NREGS] = { c.pc, c.sp, c.a, c.x, c.y, c.p };
-        for (i = 0; i < NREGS; i++) {
-            if (GetFocus() == d->reg[i]) continue;   /* do not fight the user's typing */
-            /* PC and SP as four digits (SP is $0100-$01FF), the rest as two */
-            snprintf(buf, sizeof buf, i < 2 ? "%04X" : "%02X", v[i] & 0xFFFF);
-            set_label(d->reg[i], buf);
-        }
+    if (sync_regs(d)) layout(d);
+    for (i = 0; i < d->nregs; i++) {
+        if (GetFocus() == d->reg[i]) continue;   /* do not fight the user's typing */
+        snprintf(buf, sizeof buf, "%0*X", d->regv[i].digits, (unsigned)d->regv[i].value);
+        set_label(d->reg[i], buf);
     }
-    {
-        const int on[NCHECKS] = { c.nf, c.vf, c.bf, c.df, c.if_, c.zf, c.cf };
-        d->updating = 1;
-        for (i = 0; i < NCHECKS; i++)
-            SendMessageA(d->chk[i], BM_SETCHECK, on[i] ? BST_CHECKED : BST_UNCHECKED, 0);
-        d->updating = 0;
-    }
+    d->updating = 1;
+    for (i = 0; i < d->nchecks; i++)
+        SendMessageA(d->chk[i], BM_SETCHECK, d->flagv[i].value ? BST_CHECKED : BST_UNCHECKED, 0);
+    d->updating = 0;
     snprintf(buf, sizeof buf, "Line %d   Frame %u   Cycles %llu   %s%s", c.line, (unsigned)c.frame,
-             (unsigned long long)c.cycles, c.is_65c02 ? "65C02" : "6502", c.jammed ? "   JAMMED" : "");
+             (unsigned long long)c.cycles, c.is_65816 ? "65816" : c.is_65c02 ? "65C02" : "6502", c.jammed ? "   JAMMED" : "");
     set_label(d->beam, buf);
 }
 
@@ -808,7 +824,7 @@ static void mem_scroll_to(debugger *d, int first)
 
 static void paint_mem(debugger *d, HDC dc, const RECT *c)
 {
-    const int x0 = S(d, 4), cw = d->mono_w;
+    const int x0 = S(d, 4), cw = d->mono_w, aw = MEM_ADDR_W + addr_extra(d);
     int i, col;
     FillRect(dc, c, GetSysColorBrush(COLOR_WINDOW));
     SelectObject(dc, d->mono);
@@ -820,18 +836,18 @@ static void paint_mem(debugger *d, HDC dc, const RECT *c)
             SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
             for (col = 0; col < 16; col++) {
                 const int len = snprintf(t, sizeof t, "%X", col);
-                TextOutA(dc, x0 + cw * (MEM_ADDR_W + col * 3 + (col >= 8)), ty, t, len);
+                TextOutA(dc, x0 + cw * (aw + col * 3 + (col >= 8)), ty, t, len);
             }
         } else {
             const int base = d->mem_top + (line - 1) * 16;
             const uint8_t *r = d->mem_buf + (line - 1) * 16;
-            int len = snprintf(t, sizeof t, "%04X", base);
+            int len = snprintf(t, sizeof t, "%0*X", addr_digits(d), (unsigned)base);
             SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
             TextOutA(dc, x0, ty, t, len);
             for (col = 0; col < 16; col++) {
                 const int hl = d->mem_hl && base + col >= d->mem_hl_lo && base + col <= d->mem_hl_hi;
-                const int bx = x0 + cw * (MEM_ADDR_W + col * 3 + (col >= 8));
-                const int ax = x0 + cw * (MEM_ADDR_W + 16 * 3 + 2 + col);
+                const int bx = x0 + cw * (aw + col * 3 + (col >= 8));
+                const int ax = x0 + cw * (aw + 16 * 3 + 2 + col);
                 /* Apple II text carries the high bit: mask it before judging a byte */
                 const uint8_t ch = (uint8_t)(r[col] & 0x7F);
                 char a = (char)(ch >= 0x20 && ch < 0x7F ? ch : '.');
@@ -979,7 +995,7 @@ static void mem_fill_banks(debugger *d)
 static void mem_title_update(debugger *d)
 {
     char t[160];
-    uint16_t lo = 0, hi = 0xFFFF;
+    uint32_t lo = 0, hi = 0xFFFF;
     if (d->mem_bank == APPLE2_BANK_CURRENT) {
         snprintf(t, sizeof t, "Memory (the CPU's view through the live bank map)");
     } else {
@@ -992,11 +1008,12 @@ static void mem_title_update(debugger *d)
 static void refresh_mem(debugger *d)
 {
     mem_fill_banks(d);
+    if (d->mem_top > mem_last(d)) d->mem_top = mem_last(d);     /* the machine shrank */
     memset(d->mem_buf, 0, sizeof d->mem_buf);
     if (d->mem_bank == APPLE2_BANK_CURRENT)
-        apple2debug_read(d->dbg, (uint16_t)d->mem_top, d->mem_buf, MEM_BYTES);
+        apple2debug_read(d->dbg, (uint32_t)d->mem_top, d->mem_buf, MEM_BYTES);
     else
-        apple2debug_read_bank(d->dbg, d->mem_bank, (uint16_t)d->mem_top, d->mem_buf, MEM_BYTES);
+        apple2debug_read_bank(d->dbg, d->mem_bank, (uint32_t)d->mem_top, d->mem_buf, MEM_BYTES);
     mem_title_update(d);
     mem_sync_scroll(d);
     InvalidateRect(d->mem_view, NULL, FALSE);
@@ -1004,10 +1021,12 @@ static void refresh_mem(debugger *d)
 
 /* Choose the bank the dump shows (the chooser follows); the dump moves into
  * the bank's addresses when it is outside them. 0 when the bank is not listed. */
+static int mem_last(debugger *d) { return addr_max(d) + 1 - MEM_BYTES; }
+
 static int set_mem_bank(debugger *d, int bank)
 {
     int i, n = (int)SendMessageA(d->mem_bank_pick, CB_GETCOUNT, 0, 0);
-    uint16_t lo = 0, hi = 0xFFFF;
+    uint32_t lo = 0, hi = (uint32_t)addr_max(d);
     for (i = 0; i < n; i++)
         if ((int)SendMessageA(d->mem_bank_pick, CB_GETITEMDATA, (WPARAM)i, 0) == bank) break;
     if (i >= n) return 0;
@@ -1017,21 +1036,21 @@ static int set_mem_bank(debugger *d, int bank)
     if (bank != APPLE2_BANK_CURRENT && apple2debug_bank_range(d->dbg, bank, &lo, &hi) &&
         (d->mem_top + MEM_BYTES - 1 < (int)lo || d->mem_top > (int)hi)) {
         d->mem_top = (int)lo & ~0xF;
-        if (d->mem_top > 0x10000 - MEM_BYTES) d->mem_top = 0x10000 - MEM_BYTES;
+        if (d->mem_top > mem_last(d)) d->mem_top = mem_last(d);
     }
     return 1;
 }
 
 /* The dump from just above lo, lo..hi highlighted and scrolled to (a Go to,
  * a Find, a watch's Memory button). */
-static void show_in_memory(debugger *d, uint16_t lo, uint16_t hi)
+static void show_in_memory(debugger *d, uint32_t lo, uint32_t hi)
 {
     int line;
     d->mem_hl = 1;
-    d->mem_hl_lo = lo;
-    d->mem_hl_hi = hi;
+    d->mem_hl_lo = (int)lo;
+    d->mem_hl_hi = (int)hi;
     d->mem_top = ((int)lo > 0x100 ? (int)lo - 0x100 : 0) & ~0xF;
-    if (d->mem_top > 0x10000 - MEM_BYTES) d->mem_top = 0x10000 - MEM_BYTES;
+    if (d->mem_top > mem_last(d)) d->mem_top = mem_last(d);
     refresh_mem(d);
     /* the row 30% of the way down */
     line = 1 + ((int)lo - d->mem_top) / 16 - mem_vis_rows(d) * 3 / 10;
@@ -1053,8 +1072,8 @@ static int disasm_rows(debugger *d)
 
 static int row_address(debugger *d, int addr, int rows)
 {
-    const int a = apple2debug_row_address(d->dbg, (uint16_t)addr, rows);
-    return a < 0 ? addr : a & 0xFFFF;
+    const int a = apple2debug_row_address(d->dbg, (uint32_t)addr, rows);
+    return a < 0 ? addr : a;
 }
 
 static int following(debugger *d)
@@ -1072,10 +1091,10 @@ static void refresh_disasm(debugger *d)
          * stop, even if the user had scrolled away */
         apple2debug_cpu c;
         apple2debug_cpu_get(d->dbg, &c);
-        d->disasm_top = row_address(d, c.pc & 0xFFFF, -(rows / 3));
+        d->disasm_top = row_address(d, c.pc, -(rows / 3));
     }
     d->recentre = 0;
-    d->line_count = apple2debug_disassemble(d->dbg, (uint16_t)d->disasm_top, d->lines, rows, &pc_line);
+    d->line_count = apple2debug_disassemble(d->dbg, (uint32_t)d->disasm_top, d->lines, rows, &pc_line);
     if (d->line_count < 0) d->line_count = 0;
     d->pc_line = pc_line;
     InvalidateRect(d->disasm, NULL, FALSE);
@@ -1223,7 +1242,7 @@ static void refresh_slots(debugger *d)
 {
     static char sig[2048], cur[2048], msig[8192], mcur[8192], io[4096], iocur[4096];
     static apple2debug_slot sl[16];
-    static apple2debug_region reg[64];
+    static apple2debug_region reg[128];
     size_t len = 0;
     int i, n;
 
@@ -1246,12 +1265,12 @@ static void refresh_slots(debugger *d)
         InvalidateRect(d->slots_list, NULL, TRUE);
     }
 
-    n = apple2debug_memory_map(d->dbg, reg, 64);
+    n = apple2debug_memory_map(d->dbg, reg, 128);
     if (n < 0) n = 0;
     len = 0;
     msig[0] = '\0';
     for (i = 0; i < n; i++)
-        len = addf(msig, len, sizeof msig, "%04X|%04X|%d%d|%s\n", reg[i].lo, reg[i].hi, reg[i].readable,
+        len = addf(msig, len, sizeof msig, "%06X|%06X|%d%d|%s\n", reg[i].lo, reg[i].hi, reg[i].readable,
                    reg[i].writable, reg[i].name);
     if (strcmp(msig, mcur) != 0) {
         memcpy(mcur, msig, sizeof mcur);
@@ -1259,7 +1278,7 @@ static void refresh_slots(debugger *d)
         SendMessageA(d->map_list, LVM_DELETEALLITEMS, 0, 0);
         for (i = 0; i < n; i++) {
             char range[24], rw[4];
-            snprintf(range, sizeof range, "%04X-%04X", reg[i].lo, reg[i].hi);
+            snprintf(range, sizeof range, "%0*X-%0*X", addr_digits(d), reg[i].lo, addr_digits(d), reg[i].hi);
             rw[0] = reg[i].readable ? 'r' : '-';
             rw[1] = reg[i].writable ? 'w' : '-';
             rw[2] = '\0';
@@ -1288,7 +1307,7 @@ static void hist_refresh(debugger *d, int idx, int force)
     static char text[HIST_SHOWN * 120];
     const int on = apple2debug_trace_enabled(d->dbg);
     const int total = apple2debug_trace_count(d->dbg);
-    uint16_t lo = 0, hi = 0xFFFF;
+    uint32_t lo = 0, hi = (uint32_t)addr_max(d);
     int filter = APPLE2DEBUG_TRACE_ALL, n, i, shown = 0, k;
     uint64_t sig;
     size_t len = 0;
@@ -1505,13 +1524,13 @@ static void on_run_to(debugger *d)
         toast(d, "Select a line in the Disassembly to run to");
         return;
     }
-    apple2debug_run_to(d->dbg, (uint16_t)d->selected);
+    apple2debug_run_to(d->dbg, (uint32_t)d->selected);
     settle_and_sync(d, 1);
 }
 
 static void toggle_breakpoint(debugger *d, int addr)
 {
-    apple2debug_breakpoint_toggle(d->dbg, (uint16_t)addr);
+    apple2debug_breakpoint_toggle(d->dbg, (uint32_t)addr);
     resync(d);
 }
 
@@ -1619,7 +1638,7 @@ static void on_reg(debugger *d, int i)
     else if (!apple2debug_is_stopped(d->dbg))
         toast(d, "Stop the machine first to change a register");
     else
-        apple2debug_cpu_set(d->dbg, k_reg_ids[i], (int)v);
+        apple2debug_cpu_set(d->dbg, d->regv[i].reg, (int)v);
     SetFocus(d->hwnd);
     resync(d);
 }
@@ -1632,7 +1651,7 @@ static void on_check(debugger *d, int i)
         refresh_cpu(d);     /* the box goes back to the CPU's */
         return;
     }
-    apple2debug_cpu_set(d->dbg, k_chk_ids[i], SendMessageA(d->chk[i], BM_GETCHECK, 0, 0) == BST_CHECKED);
+    apple2debug_cpu_set(d->dbg, d->flagv[i].reg, SendMessageA(d->chk[i], BM_GETCHECK, 0, 0) == BST_CHECKED);
     resync(d);
 }
 
@@ -1641,7 +1660,7 @@ static void on_check(debugger *d, int i)
 static void on_mem_goto(debugger *d)
 {
     char buf[64], err[96], *text = buf;
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     int bank = d->mem_bank, consumed = 0, b;
     edit_text(d->mem_goto, buf, sizeof buf);
     while (*text == ' ' || *text == '\t') text++;
@@ -1669,8 +1688,8 @@ static void on_search(debugger *d, int backward)
 {
     char text[200];
     uint8_t pat[APPLE2SEARCH_MAX], mask;
-    uint16_t found;
-    int n = 0, flags = 0, from, r;
+    uint32_t found = 0, from;
+    int n = 0, flags = 0, r;
     edit_text(d->srch_entry, text, sizeof text);
     if (!apple2search_parse((int)SendMessageA(d->srch_kind, CB_GETCURSEL, 0, 0), text, pat, &n, &mask, &flags) ||
         n <= 0) {
@@ -1681,43 +1700,14 @@ static void on_search(debugger *d, int backward)
         set_label(d->srch_note, "Stop the machine first");
         return;
     }
-    from = d->mem_hl ? (backward ? d->mem_hl_lo : (d->mem_hl_lo + 1) & 0xFFFF) : d->mem_top;
-    if (d->mem_bank == APPLE2_BANK_CURRENT) {
-        r = apple2debug_search_next(d->dbg, pat, n, mask, flags, (uint16_t)from, backward, &found);
-    } else {
-        /* the bank's own addresses: first match from here on, or the last one before here */
-        uint16_t lo = 0, hi = 0xFFFF, hits[256];
-        int cnt;
-        r = 0;
-        if (!apple2debug_bank_range(d->dbg, d->mem_bank, &lo, &hi)) {
-            set_label(d->srch_note, "That bank is not present");
-            return;
-        }
-        if (!backward) {
-            cnt = from > hi ? 0 : apple2debug_search_bank(d->dbg, d->mem_bank, pat, n, mask, flags, (uint16_t)from, hi, &found, 1);
-            r = cnt;
-        } else if (from > lo) {
-            unsigned start = lo;
-            while (start < (unsigned)from) {
-                cnt = apple2debug_search_bank(d->dbg, d->mem_bank, pat, n, mask, flags, (uint16_t)start, (uint16_t)(from - 1),
-                                              hits, 256);
-                if (cnt < 0) {
-                    r = -1;
-                    break;
-                }
-                if (cnt == 0) break;
-                found = hits[cnt - 1];
-                r = 1;
-                if (cnt < 256) break;
-                start = (unsigned)found + 1;
-            }
-        }
-    }
+    /* a search forward starts just past `from` */
+    from = (uint32_t)(d->mem_hl ? d->mem_hl_lo : backward ? d->mem_top : d->mem_top - 1) & (uint32_t)addr_max(d);
+    r = apple2debug_search_next_bank(d->dbg, d->mem_bank, pat, n, mask, flags, from, backward, &found);
     if (r > 0) {
         char note[64];
         snprintf(note, sizeof note, "Found at %s$%04X", bank_prefix(d->mem_bank), found);
         set_label(d->srch_note, note);
-        show_in_memory(d, found, (uint16_t)(found + n - 1));
+        show_in_memory(d, found, (uint32_t)(found + n - 1));
     } else {
         set_label(d->srch_note, r < 0 ? "Stop the machine first" : "Not found");
     }
@@ -1728,7 +1718,7 @@ static void on_mem_page(debugger *d, int dir)
 {
     d->mem_top += dir * MEM_BYTES;
     if (d->mem_top < 0) d->mem_top = 0;
-    if (d->mem_top > 0x10000 - MEM_BYTES) d->mem_top = 0x10000 - MEM_BYTES;
+    if (d->mem_top > mem_last(d)) d->mem_top = mem_last(d);
     refresh_mem(d);
 }
 
@@ -1756,8 +1746,8 @@ static void on_mem_write(debugger *d)
             toast(d, "A value is a byte (00-FF)");
             return;
         }
-        if (bank == APPLE2_BANK_CURRENT) apple2debug_write(d->dbg, (uint16_t)(addr + n), (uint8_t)v);
-        else apple2debug_write_bank(d->dbg, bank, (uint16_t)(addr + n), (uint8_t)v);
+        if (bank == APPLE2_BANK_CURRENT) apple2debug_write(d->dbg, (uint32_t)(addr + n), (uint8_t)v);
+        else apple2debug_write_bank(d->dbg, bank, (uint32_t)(addr + n), (uint8_t)v);
         n++;
     }
     if (!n) {
@@ -1825,7 +1815,7 @@ static void on_bp_add(debugger *d)
     }
     if (end < start) end = start;
     err[0] = '\0';
-    id = apple2debug_breakpoint_add(d->dbg, k_bp_type_ids[sel], (uint16_t)start, (uint16_t)end,
+    id = apple2debug_breakpoint_add(d->dbg, k_bp_type_ids[sel], (uint32_t)start, (uint32_t)end,
                                   strip(cond), err, sizeof err);
     if (id < 0) {
         set_label(d->bp_msg, err[0] ? err : "That breakpoint could not be set");
@@ -1942,7 +1932,7 @@ static void goto_tab(debugger *d, int page);
 /* The selected watch's bytes in the Memory tab. */
 static void on_watch_memory(debugger *d)
 {
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     int bank = APPLE2_BANK_CURRENT;
     const int i = watch_selected(d);
     if (i < 0) {
@@ -1963,14 +1953,14 @@ static void on_watch_memory(debugger *d)
 }
 
 /* A write breakpoint over a range that stops only when the byte changes. */
-static int break_on_change(debugger *d, uint16_t lo, uint16_t hi, char *err, int errsz)
+static int break_on_change(debugger *d, uint32_t lo, uint32_t hi, char *err, int errsz)
 {
     return apple2debug_breakpoint_add(d->dbg, APPLE2DEBUG_BP_WRITE, lo, hi, "value != old", err, errsz);
 }
 
 static void on_watch_break(debugger *d)
 {
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     char err[160];
     const int i = watch_selected(d);
     if (i < 0) {
@@ -2045,7 +2035,7 @@ static void video_show_memory(void *ctx, int bank, unsigned lo, unsigned hi)
         toast(d, "That bank is not present on this machine");
         return;
     }
-    show_in_memory(d, (uint16_t)lo, (uint16_t)hi);
+    show_in_memory(d, (uint32_t)lo, (uint32_t)hi);
     goto_tab(d, TAB_MEMORY);
 }
 
@@ -2079,9 +2069,10 @@ static void paint_disasm(debugger *d, HWND hwnd, HDC dc)
     for (i = 0; i < d->line_count && i * d->line_h < c.bottom; i++) {
         const apple2debug_line *l = &d->lines[i];
         const int y = i * d->line_h, ty = y + (d->line_h - d->mono_h) / 2;
-        const int is_pc = l->is_pc, sel = l->address == d->selected;
+        const int is_pc = l->is_pc, sel = (int)l->address == d->selected;
         COLORREF fg = GetSysColor(COLOR_WINDOWTEXT), dim = GetSysColor(COLOR_GRAYTEXT);
         RECT row;
+        const int ex = addr_extra(d);
         char text[240];
         int len;
         SetRect(&row, 0, y, c.right, y + d->line_h);
@@ -2101,19 +2092,19 @@ static void paint_disasm(debugger *d, HWND hwnd, HDC dc)
             SelectObject(dc, oldp);
             SelectObject(dc, oldb);
         }
-        len = snprintf(text, sizeof text, "%04X", l->address);
+        len = snprintf(text, sizeof text, "%0*X", addr_digits(d), l->address);
         put(d, dc, 0, ty, fg, text, len);
-        len = snprintf(text, sizeof text, "%.8s", l->bytes);
-        put(d, dc, COL_BYTES, ty, fg, text, len);
+        len = snprintf(text, sizeof text, "%.11s", l->bytes);
+        put(d, dc, COL_BYTES + ex, ty, fg, text, len);
         len = snprintf(text, sizeof text, "%.*s", LABEL_W, l->label);
-        if (len > 0) put(d, dc, COL_LABEL, ty, dim, text, len);
+        if (len > 0) put(d, dc, COL_LABEL + 2 * ex, ty, dim, text, len);
         len = snprintf(text, sizeof text, "%s", l->disasm);
         if (len > (int)sizeof text - 1) len = (int)sizeof text - 1;
-        if (len > 0) put(d, dc, COL_DISASM, ty, fg, text, len);
+        if (len > 0) put(d, dc, COL_DISASM + 2 * ex, ty, fg, text, len);
         if (l->comment[0]) {
             len = snprintf(text, sizeof text, "; %s", l->comment);
             if (len > (int)sizeof text - 1) len = (int)sizeof text - 1;
-            put(d, dc, COMMENT_COL, ty, dim, text, len);
+            put(d, dc, COMMENT_COL + 2 * ex, ty, dim, text, len);
         }
     }
 }
@@ -2360,16 +2351,14 @@ static void build_controls(debugger *d)
 
     /* The registers strip, under the tabs (children of the window itself) */
     for (i = 0; i < NREGS; i++) {
-        d->reg_label[i] = dim_label(d, k_reg_names[i], SS_RIGHT);
+        d->reg_label[i] = dim_label(d, "", SS_RIGHT);
         d->reg[i] = field(d, IDC_REG0 + i, NULL);
-        SendMessageA(d->reg[i], EM_SETLIMITTEXT, 6, 0);
-        ShowWindow(d->reg_label[i], SW_SHOW);
-        ShowWindow(d->reg[i], SW_SHOW);
+        SendMessageA(d->reg[i], EM_SETLIMITTEXT, 8, 0);
     }
     for (i = 0; i < NCHECKS; i++) {
-        d->chk[i] = checkbox(d, k_chk_names[i], IDC_CHK0 + i);
-        ShowWindow(d->chk[i], SW_SHOW);
+        d->chk[i] = checkbox(d, "", IDC_CHK0 + i);
     }
+    sync_regs(d);
     d->beam = label(d, "", d->ui, SS_LEFT | SS_ENDELLIPSIS);
     ShowWindow(d->beam, SW_SHOW);
 
@@ -2750,14 +2739,14 @@ static void layout_page(debugger *d, int page, int pw, int ph)
     (void)i;
 }
 
-/* The registers strip: PC SP A X Y P (one line, or two when narrow), then the
+/* The registers strip: the registers (one line, or two when narrow), then the
  * flags and the beam. Fills w x h
  * at (x, y); returns its height. */
 static int strip_height(debugger *d, int width, int *rows)
 {
     const int eh = S(d, 24), gap = S(d, 6);
-    const int lw = text_w(d, d->ui, "WWW") + S(d, 4), rw = d->mono_w * 5 + S(d, 10);
-    const int one_line = NREGS * (lw + S(d, 4) + rw + S(d, 8)) <= width;
+    const int lw = text_w(d, d->ui, "WWW") + S(d, 4), rw = d->mono_w * (addr_digits(d) + 1) + S(d, 10);
+    const int one_line = d->nregs * (lw + S(d, 4) + rw + S(d, 8)) <= width;
     *rows = one_line ? 1 : 2;
     return *rows * (eh + gap) + S(d, 22) + gap;
 }
@@ -2765,14 +2754,14 @@ static int strip_height(debugger *d, int width, int *rows)
 static void layout_strip(debugger *d, int x0, int y0, int width)
 {
     const int eh = S(d, 24), gap = S(d, 6), lh = S(d, 18);
-    const int lw = text_w(d, d->ui, "WWW") + S(d, 4), rw = d->mono_w * 5 + S(d, 10);
+    const int lw = text_w(d, d->ui, "WWW") + S(d, 4), rw = d->mono_w * (addr_digits(d) + 1) + S(d, 10);
     int rows, i, x, y;
     strip_height(d, width, &rows);
     {
-        const int per_row = (NREGS + rows - 1) / rows;
+        const int per_row = (d->nregs + rows - 1) / rows;
         const int cell = (width + S(d, 8)) / per_row > lw + S(d, 4) + rw + S(d, 8) ?
                          lw + S(d, 4) + rw + S(d, 8) : (width + S(d, 8)) / per_row;
-        for (i = 0; i < NREGS; i++) {
+        for (i = 0; i < d->nregs; i++) {
             const int row = i / per_row, col = i % per_row;
             const int ry = y0 + row * (eh + gap);
             place(d->reg_label[i], x0 + col * cell, ry + (eh - lh) / 2, lw, lh);
@@ -2782,8 +2771,8 @@ static void layout_strip(debugger *d, int x0, int y0, int width)
     d->strip_rows = rows;
     y = y0 + rows * (eh + gap);
     x = x0;
-    for (i = 0; i < NCHECKS; i++) {
-        const int w = text_w(d, d->ui, k_chk_names[i]) + S(d, 28);
+    for (i = 0; i < d->nchecks; i++) {
+        const int w = text_w(d, d->ui, d->flagv[i].name) + S(d, 28);
         place(d->chk[i], x, y, w, S(d, 22));
         x += w + S(d, 6);
     }
@@ -3335,7 +3324,7 @@ static void env_hooks(debugger *d)
     int tab;
     if ((v = getenv("APPLE2_WATCH")) != NULL && *v) apple2watch_add(v);
     if ((v = getenv("APPLE2_WATCH_BREAK")) != NULL && *v) {
-        uint16_t lo, hi;
+        uint32_t lo, hi;
         char err[96];
         if (parse_range_ui(d, v, &lo, &hi, err, sizeof err)) break_on_change(d, lo, hi, err, sizeof err);
     }

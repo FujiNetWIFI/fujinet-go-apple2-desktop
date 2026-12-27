@@ -1,5 +1,5 @@
 /*
- * Debugger window (Qt6 Widgets) over the 6502 debugger engine, via
+ * Debugger window (Qt6 Widgets) over the debugger engine, via
  * core/include/apple2debug.h. Mirrors the GNOME one tab for tab, and follows
  * the astrocade, SMS, MSX, Atari 7800 and ADAM KDE debuggers' design: a
  * QTabWidget under a toolbar.
@@ -103,7 +103,9 @@ private:
     void memGoto();
     void memSearch(bool backward);
     /* bank: an APPLE2_BANK_*, or -1 to keep the chooser as it is */
-    void showInMemory(uint16_t lo, uint16_t hi, int bank = -1);
+    void showInMemory(uint32_t lo, uint32_t hi, int bank = -1);
+    int digits() const;
+    int memLast() const;
     void setMemBank(int bank);
     void revealMemory();
     void popOut(int tab);
@@ -140,9 +142,12 @@ private:
     QStringList m_history;
     int m_historyPos = 0;
 
-    /* registers strip: PC SP A X Y P */
-    QLineEdit *m_reg[6] = {};
-    QCheckBox *m_flag[7] = {};          /* N V B D I Z C */
+    /* registers strip: what the running machine's CPU has */
+    QLineEdit *m_reg[APPLE2DEBUG_REGS_MAX] = {};
+    QLabel *m_regLabel[APPLE2DEBUG_REGS_MAX] = {};
+    QCheckBox *m_flag[APPLE2DEBUG_FLAGS_MAX] = {};
+    int m_regId[APPLE2DEBUG_REGS_MAX] = {}, m_flagId[APPLE2DEBUG_FLAGS_MAX] = {};
+    int m_regDigits = 0;                /* what the strip is laid out for */
     QCheckBox *m_flagRo = nullptr;      /* bit 5: always 1, shown not set */
     QLabel *m_beam = nullptr;
     QPlainTextEdit *m_mem = nullptr;
@@ -152,7 +157,7 @@ private:
     QLabel *m_memTitle = nullptr;
     int memBank() const;
     bool m_hl = false;                  /* a range is highlighted in the dump */
-    uint16_t m_hlLo = 0, m_hlHi = 0;
+    uint32_t m_hlLo = 0, m_hlHi = 0;
     QComboBox *m_srchKind = nullptr;
     QLineEdit *m_srchEntry = nullptr;
     QLabel *m_srchNote = nullptr;
@@ -161,11 +166,11 @@ private:
     QPlainTextEdit *m_disasm = nullptr;
     QCheckBox *m_followPc = nullptr;
     QLineEdit *m_jump = nullptr;
-    uint16_t m_disasmTop = 0;
+    uint32_t m_disasmTop = 0;
     uint64_t m_seenSerial = 0;          /* apple2debug_stop_serial last followed */
     int m_selected = -1;                /* the selected line's address, or -1 */
     int m_wheel = 0;                    /* wheel travel not yet a row */
-    std::vector<uint16_t> m_lineAddr;
+    std::vector<uint32_t> m_lineAddr;
 
     /* video: the tab owns its picture, inspector and tables */
     VideoTab *m_video = nullptr;

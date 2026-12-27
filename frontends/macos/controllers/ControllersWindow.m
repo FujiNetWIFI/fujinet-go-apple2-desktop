@@ -1072,11 +1072,15 @@ typedef struct {
 @property (nonatomic) apple2session *session;
 @property (nonatomic, readonly) NSSize contentSize;
 - (void)configure;
+/* The running machine has another keyboard than the one shown. */
+- (BOOL)stale;
 - (void)poll;
 - (void)letGo;
 @end
 
 @implementation Apple2KeyboardView {
+    CGFloat _unit;               /* points per layout unit: the IIgs's is wider, so drawn smaller */
+    BOOL _gs;
     const apple2_keycap *_caps;
     int _num;
     float _layW, _layH;
@@ -1100,31 +1104,111 @@ typedef struct {
 
 - (void)configure
 {
-    _caps = apple2session_keyboard_layout(&_num, &_layW, &_layH);
+    _caps = apple2session_keyboard_layout(_session, &_num, &_layW, &_layH);
     if (!_caps) _num = 0;
     if (_num > MAX_CAPS) _num = MAX_CAPS;
-    _size = NSMakeSize(WIN_W, ceil(_layH * UNIT) + 2 * KBD_PAD + 6);
+    _gs = apple2session_is_iigs(_session) != 0;
+    _down = -1;
+    _unit = MIN(UNIT, (WIN_W - 2 * KBD_PAD - 8) / _layW);
+    _size = NSMakeSize(WIN_W, ceil(_layH * _unit) + 2 * KBD_PAD + 6);
     memset(_held, 0, sizeof _held);
     [self setNeedsDisplay:YES];
 }
 
+- (BOOL)stale
+{
+    return apple2session_keyboard_layout(_session, NULL, NULL, NULL) != _caps;
+}
+
 - (NSPoint)origin
 {
-    return NSMakePoint(floor((WIN_W - _layW * UNIT) / 2), KBD_PAD + 3);
+    return NSMakePoint(floor((WIN_W - _layW * _unit) / 2), KBD_PAD + 3);
 }
 
 - (NSRect)rectOfCap:(int)idx
 {
     const NSPoint org = [self origin];
     const apple2_keycap *cap = &_caps[idx];
-    return NSMakeRect(org.x + cap->xpos * UNIT, org.y + cap->ypos * UNIT, cap->width * UNIT, cap->height * UNIT);
+    return NSMakeRect(org.x + cap->xpos * _unit, org.y + cap->ypos * _unit, cap->width * _unit, cap->height * _unit);
 }
 
 - (int)capAt:(NSPoint)pnt
 {
-    for (int idx = 0; idx < _num; idx++)
-        if (NSPointInRect(pnt, [self rectOfCap:idx])) return idx;
-    return -1;
+    const NSPoint org = [self origin];
+    const int idx = apple2session_keyboard_hit(_session, (float)((pnt.x - org.x) / _unit),
+                                               (float)((pnt.y - org.y) / _unit));
+    return idx < _num ? idx : -1;
+}
+
+/* A cap's outline: a rounded rectangle, or an L when it has a notch. */
+- (NSBezierPath *)pathOfCap:(const apple2_keycap *)cap in:(NSRect)rect
+{
+    if (cap->notch_w <= 0) return [NSBezierPath bezierPathWithRoundedRect:rect xRadius:4 yRadius:4];
+    const CGFloat nx = NSMinX(rect) + cap->notch_w * _unit, ny = NSMinY(rect) + cap->notch_h * _unit;
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    [path moveToPoint:NSMakePoint(nx, ny)];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(nx, NSMinY(rect))
+                                   toPoint:NSMakePoint(NSMaxX(rect), NSMinY(rect)) radius:4];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMaxX(rect), NSMinY(rect))
+                                   toPoint:NSMakePoint(NSMaxX(rect), NSMaxY(rect)) radius:4];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMaxX(rect), NSMaxY(rect))
+                                   toPoint:NSMakePoint(NSMinX(rect), NSMaxY(rect)) radius:4];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMinX(rect), NSMaxY(rect))
+                                   toPoint:NSMakePoint(NSMinX(rect), ny) radius:4];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMinX(rect), ny) toPoint:NSMakePoint(nx, ny) radius:4];
+    [path closePath];
+    return path;
+}
+
+/* The IIgs prints its legends slanted, in lower case, at the lower left. */
+- (void)gsPrint:(NSString *)text size:(CGFloat)size left:(CGFloat)left in:(NSRect)rect ink:(NSColor *)ink
+{
+    NSFont *font;
+    NSDictionary *attrs;
+    NSSize ext;
+    for (;; size -= 0.5) {
+        font = [[NSFontManager sharedFontManager] convertFont:[NSFont systemFontOfSize:size]
+                                                  toHaveTrait:NSItalicFontMask];
+        attrs = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: ink };
+        ext = [text sizeWithAttributes:attrs];
+        if (ext.width <= NSWidth(rect) - left || size <= 5) break;
+    }
+    [text drawAtPoint:NSMakePoint(NSMinX(rect) + left, NSMidY(rect) - ext.height / 2) withAttributes:attrs];
+}
+
+- (void)gsLegends:(const apple2_keycap *)cap in:(NSRect)rect ink:(NSColor *)ink
+{
+    NSString *legend = nsstr(cap->legend);
+    const NSRect lower = NSMakeRect(NSMinX(rect), NSMaxY(rect) - _unit * 0.48, NSWidth(rect), _unit * 0.42);
+    const NSRect upper = NSOffsetRect(lower, 0, -_unit * 0.38);
+    if (cap->kind == APPLE2_KEYCAP_RESET) {
+        const NSPoint tip = NSMakePoint(NSMinX(rect) + _unit * 0.12, NSMidY(rect));
+        NSBezierPath *mark = [NSBezierPath bezierPath];
+        [mark moveToPoint:tip];
+        [mark lineToPoint:NSMakePoint(tip.x + _unit * 0.24, tip.y - _unit * 0.15)];
+        [mark lineToPoint:NSMakePoint(tip.x + _unit * 0.24, tip.y + _unit * 0.15)];
+        [mark closePath];
+        [ink setStroke];
+        [mark stroke];
+        [self gsPrint:legend size:8 left:_unit * 0.5 in:rect ink:ink];
+    } else if (cap->kind == APPLE2_KEYCAP_MODIFIER && cap->keysym == APPLE2_MOD_COMMAND) {
+        const NSRect left = NSMakeRect(NSMinX(rect) + 1, NSMinY(rect) + NSHeight(rect) * 0.2,
+                                       NSWidth(rect) / 2, NSHeight(rect) * 0.6);
+        drawApple(left, ink, YES);
+        drawFitted(@"\u2318", NSOffsetRect(left, NSWidth(rect) / 2 - 2, 0), 12, NO, ink);
+    } else if (cap->kind == APPLE2_KEYCAP_CHAR && cap->shifted) {
+        [self gsPrint:nsstr(cap->shifted) size:9 left:_unit * 0.18 in:upper ink:ink];
+        [self gsPrint:legend size:9 left:_unit * 0.18 in:lower ink:ink];
+    } else if ([legend containsString:@" "]) {
+        NSArray<NSString *> *words = [legend componentsSeparatedByString:@" "];
+        [self gsPrint:words[0] size:7 left:_unit * 0.08 in:upper ink:ink];
+        [self gsPrint:words[1] size:7 left:_unit * 0.08 in:lower ink:ink];
+    } else if (cap->legend[0] && (unsigned char)cap->legend[0] >= 0xE2) {
+        drawFitted(legend, rect, 11, NO, ink);
+    } else if (legend.length) {
+        const BOOL word = legend.length > 1;
+        [self gsPrint:legend size:word ? 8 : 10 left:_unit * (word ? 0.1 : 0.18) in:lower ink:ink];
+    }
 }
 
 - (void)poll
@@ -1164,11 +1248,19 @@ typedef struct {
         uint32_t face = COL_KB_ALPHA;
         if (cap->kind == APPLE2_KEYCAP_RESET) face = COL_KB_RESET;
         else if (cap->kind != APPLE2_KEYCAP_CHAR && cap->kind != APPLE2_KEYCAP_SPACE) face = COL_KB_MOD;
-        const NSRect inner = NSInsetRect(rect, 1.5, 1.5);
-        NSBezierPath *shadow = [NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(inner, 0, 1.5) xRadius:4 yRadius:4];
+        const NSRect inner = NSInsetRect(rect, _gs ? 0.75 : 1.5, _gs ? 0.75 : 1.5);
+        if (cap->kind == APPLE2_KEYCAP_BLANK) {
+            [rgb(COL_KB_MOD) setFill];
+            NSRectFill(inner);
+            [rgb(COL_KB_EDGE) setFill];
+            NSFrameRect(inner);
+            continue;
+        }
+        if (_gs) face = COL_KB_ALPHA;       /* one colour all over */
+        NSBezierPath *shadow = [self pathOfCap:cap in:NSOffsetRect(inner, 0, 1.5)];
         [rgb(COL_KB_EDGE) setFill];
         [shadow fill];
-        NSBezierPath *key = [NSBezierPath bezierPathWithRoundedRect:inner xRadius:4 yRadius:4];
+        NSBezierPath *key = [self pathOfCap:cap in:inner];
         if (flash) {
             [accent() setFill];
             [key fill];
@@ -1182,7 +1274,9 @@ typedef struct {
         NSString *legend = nsstr(cap->legend);
         NSString *shifted = nsstr(cap->shifted);
 
-        if (cap->kind == APPLE2_KEYCAP_APPLE) {
+        if (_gs) {
+            [self gsLegends:cap in:inner ink:ink];
+        } else if (cap->kind == APPLE2_KEYCAP_APPLE) {
             /* the Apple on the key, with its name under it */
             NSRect glyph = NSMakeRect(NSMinX(inner) + 2, NSMinY(inner) + 1, NSWidth(inner) - 4, NSHeight(inner) * 0.55);
             drawApple(glyph, ink, cap->keysym == 0);
@@ -1201,7 +1295,7 @@ typedef struct {
         }
         if (latch) {
             /* a lit latch: a dot in the corner and an accent border */
-            NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:inner xRadius:4 yRadius:4];
+            NSBezierPath *ring = [self pathOfCap:cap in:inner];
             ring.lineWidth = 2;
             [accent() setStroke];
             [ring stroke];
@@ -1809,6 +1903,10 @@ static __weak Apple2ControllersWindow *g_window;
         else if (apple2session_gamepad_generation(_session) != _padGeneration) [self refreshPads];
         else [self refreshPadPorts];
         if (apple2session_controller_model(_session) != _stage.model) [self syncControls];
+        if ([_keyboard stale]) {            /* another machine, another keyboard */
+            [_keyboard configure];
+            [self relayout];
+        }
     }
     [_stage poll];
     if (![self keyboardShown]) return;

@@ -31,7 +31,7 @@ static int g_fail;
         }                                                        \
     } while (0)
 
-static uint8_t rb(apple2debug *d, int bank, uint16_t a)
+static uint8_t rb(apple2debug *d, int bank, uint32_t a)
 {
     uint8_t b = 0;
     apple2debug_read_bank(d, bank, a, &b, 1);
@@ -53,7 +53,7 @@ int main(int argc, char **argv)
     apple2session_start_opts o;
     apple2debug *d;
     uint8_t buf[16], rom[16], cpu[16];
-    uint16_t hit[8];
+    uint32_t hit[8];
     int i, n, b;
 
     s = apple2session_new(NULL);
@@ -208,7 +208,7 @@ int main(int argc, char **argv)
 
     /* parse_range_bank and watches */
     {
-        uint16_t lo, hi;
+        uint32_t lo, hi;
         int bank;
         CHECK(apple2sym_parse_range_bank(d, "aux:$0400-$04FF", &bank, &lo, &hi) && bank == APPLE2_BANK_AUX &&
               lo == 0x400 && hi == 0x4FF, "range with bank");

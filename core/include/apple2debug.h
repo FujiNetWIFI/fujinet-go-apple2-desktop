@@ -1,7 +1,7 @@
 /*
- * apple2debug -- the debugger contract: a 6502/65C02 debugger engine over the
- * AppleWin core (core/debugger/) behind a C API the four native debugger
- * windows share. Same shape as the astrocade, SMS and Intellivision siblings'
+ * apple2debug -- the debugger contract: a debugger engine over the AppleWin
+ * core (6502/65C02) and KEGS (the IIgs's 65816), behind a C API the four native
+ * debugger windows share (core/debugger/). Same shape as the astrocade, SMS and Intellivision siblings'
  * debug headers (astrodebug.h) so the windows carry over: the engine is this
  * repository's own, built on the instruction-stepped path the session loop
  * takes while the engine is engaged, and on a data-access hook patched into
@@ -27,6 +27,10 @@
  * Memory is the CPU's live view (bank switching, language card, aux RAM,
  * ROM). Reads never run the soft-switch handlers, so peeking at $C000-$CFFF
  * cannot toggle hardware.
+ *
+ * Addresses are 32-bit here: 16 bits count on a ][ to //e, 24 on the IIgs
+ * (apple2debug_addr_mask, apple2debug_addr_digits), where bank 0 is what a
+ * 16-bit address means.
  *
  * Numbers in the console and in conditions: $C000, 0xC000, C000h (a name
  * wins over a hex literal), 49152 (decimal), %1010.
@@ -89,7 +93,7 @@ typedef enum {
     APPLE2DBG_STOP_JAMMED
 } apple2debug_stop_kind;
 void apple2debug_set_stop_callback(apple2debug *d,
-                                   void (*cb)(void *ud, int kind, uint16_t pc),
+                                   void (*cb)(void *ud, int kind, uint32_t pc),
                                    void *ud);
 
 /* ---- the console ------------------------------------------------------------ */
@@ -130,14 +134,23 @@ void apple2debug_step_out(apple2debug *d);    /* Shift+F8: until the stack unwin
 void apple2debug_scanline(apple2debug *d, int n);
 void apple2debug_frame(apple2debug *d, int n);
 /* Run until PC == addr. */
-void apple2debug_run_to(apple2debug *d, uint16_t addr);
+void apple2debug_run_to(apple2debug *d, uint32_t addr);
 
 /* ---- CPU --------------------------------------------------------------------- */
+/* The highest address: 0xFFFF, or 0xFFFFFF on the IIgs; and how many hex digits
+ * an address takes (4 or 6), for a "%0*X". */
+uint32_t apple2debug_addr_mask(apple2debug *d);
+int      apple2debug_addr_digits(apple2debug *d);
+
 typedef struct {
-    int pc, sp;                 /* sp: the stack pointer as $0100-$01FF */
+    int pc, sp;                 /* sp: $0100-$01FF, or the 65816's 16 bits */
     int a, x, y, p;             /* p: the status byte */
     int nf, vf, bf, df, if_, zf, cf;   /* the flags in P (bit 5 is always 1) */
     int jammed;
+    /* The IIgs. mf and xf are 1 for 8-bit A and index registers (bf is then
+     * xf), ef for emulation mode; `a` is the whole 16-bit accumulator. */
+    int is_65816;
+    int d, dbr, mf, xf, ef;
     int is_65c02;               /* Enhanced //e (65C02) vs NMOS 6502 */
     uint64_t cycles;            /* cycles since power-on */
     int line;                   /* video scanline of the frame in progress */
@@ -150,24 +163,41 @@ typedef enum {
     APPLE2_REG_P,
     APPLE2_FLAG_N, APPLE2_FLAG_V, APPLE2_FLAG_B, APPLE2_FLAG_D, APPLE2_FLAG_I,
     APPLE2_FLAG_Z, APPLE2_FLAG_C,
+    APPLE2_REG_D, APPLE2_REG_DBR,
+    APPLE2_FLAG_M, APPLE2_FLAG_X, APPLE2_FLAG_E,
     APPLE2_REG_COUNT
 } apple2debug_reg;
 /* Needs the machine stopped. Setting PC redirects the next instruction. */
 void apple2debug_cpu_set(apple2debug *d, int reg, int value);
 
+/* The registers and flags the current machine has, in display order: what a
+ * window shows. The lists change only when the session changes machine. */
+#define APPLE2DEBUG_REGS_MAX  8
+#define APPLE2DEBUG_FLAGS_MAX 9
+typedef struct {
+    const char *name;           /* "PC", "A", "DBR"; a flag's letter */
+    int reg;                    /* apple2debug_reg */
+    int digits;                 /* hex digits; 1 for a flag */
+    int value;
+} apple2debug_regval;
+int  apple2debug_registers(apple2debug *d, apple2debug_regval out[APPLE2DEBUG_REGS_MAX]);
+int  apple2debug_flags(apple2debug *d, apple2debug_regval out[APPLE2DEBUG_FLAGS_MAX]);
+
 /* ---- memory ------------------------------------------------------------------- */
-/* CPU-bus reads through the live bank map, without side effects. Returns n
+/* On the IIgs the soft switches ($C000-$C0FF of banks 00, 01, E0, E1) read as 0
+ * and take no edits.
+ * CPU-bus reads through the live bank map, without side effects. Returns n
  * (0 with the session not running). */
-int  apple2debug_read(apple2debug *d, uint16_t addr, uint8_t *dst, int n);
+int  apple2debug_read(apple2debug *d, uint32_t addr, uint8_t *dst, int n);
 /* A debugger edit through the same map: RAM takes it, ROM ignores it. */
-void apple2debug_write(apple2debug *d, uint16_t addr, uint8_t value);
+void apple2debug_write(apple2debug *d, uint32_t addr, uint8_t value);
 
 typedef struct {
-    uint16_t lo, hi;
+    uint32_t lo, hi;
     int readable, writable;
     char name[48];          /* "Main RAM", "Aux RAM", "Language Card bank 2", ... */
 } apple2debug_region;
-/* Ordered, non-overlapping, covering $0000-$FFFF as the CPU sees it now
+/* Ordered, non-overlapping, covering the address space as the CPU sees it now
  * (RAMRD/RAMWRT/ALTZP/80STORE, LC read/write, slot ROM vs internal ROM).
  * Returns the count. */
 int  apple2debug_memory_map(apple2debug *d, apple2debug_region *out, int max);
@@ -196,27 +226,29 @@ int  apple2debug_io_state(apple2debug *d, char *dst, int dstsz);
 #define APPLE2DASM_ILLEGAL  0x40  /* not a documented 6502/65C02 opcode */
 
 typedef struct {
-    uint16_t address;
+    uint32_t address;
     int is_pc;
     int has_breakpoint;      /* an execute breakpoint here, enabled or not */
     int breakpoint_enabled;
-    int length;              /* 1..3 */
+    int length;              /* 1..4 */
     char bytes[16];          /* "20 62 FA" */
     char label[48];          /* the label at this address, or "" */
     char disasm[48];         /* "JSR $FA62" */
     char comment[64];        /* a jump/call target's label, a soft switch's name */
-    uint16_t target;         /* branch/jump/call destination when flags say so */
+    uint32_t target;         /* branch/jump/call destination when flags say so */
     uint8_t flags;           /* APPLE2DASM_* */
 } apple2debug_line;
-/* Up to `max` lines starting at `addr`, through the current memory map.
+/* Up to `max` lines starting at `addr`, through the current memory map. On the
+ * IIgs the size of an immediate operand follows the M and X flags the code last
+ * ran with, else what SEP and REP say on the way down from `addr`.
  * Returns the count; *pc_line is the index of the PC's line in `out`, -1 when
  * not among them (may be NULL). */
-int  apple2debug_disassemble(apple2debug *d, uint16_t addr,
+int  apple2debug_disassemble(apple2debug *d, uint32_t addr,
                              apple2debug_line *out, int max, int *pc_line);
 /* The address `rows` disassembly rows before (negative) or after `addr` --
  * for scrolling and "Follow PC". Backwards is a best guess. Clicks in the view
  * should map through the lines' `address`, never through a row number. */
-int  apple2debug_row_address(apple2debug *d, uint16_t addr, int rows);
+int  apple2debug_row_address(apple2debug *d, uint32_t addr, int rows);
 
 /* ---- video views ---------------------------------------------------------
  * Decode a page of Apple II video memory into pixels for a frontend to show
@@ -247,7 +279,7 @@ typedef enum {
 const char *apple2debug_view_name(int idx);
 
 /* The base address a view decodes, for a frontend that wants to show it. */
-uint16_t apple2debug_view_base(apple2debug_view view);
+uint32_t apple2debug_view_base(apple2debug_view view);
 
 /* Renders view into dst, which must hold APPLE2VIEW_WIDTH *
  * APPLE2VIEW_HEIGHT uint32 (XRGB8888, tightly packed -- the same pixel
@@ -267,7 +299,7 @@ int apple2debug_render_view(apple2debug *d, apple2debug_view view,
  * runs (the value is then whatever it was a moment ago). */
 typedef struct {
     int      valid;            /* 0: the point is outside the picture */
-    uint16_t addr;             /* the byte that holds it */
+    uint32_t addr;             /* the byte that holds it */
     uint8_t  value;            /* that byte now */
     int      rx, ry, rw, rh;   /* the cell (text, lo-res) or the byte's seven
                                   pixels (hi-res), in picture coordinates, for
@@ -312,18 +344,18 @@ int  apple2debug_load_symbols(apple2debug *d, const char *path, char *msg,
 /* Address of a label, or -1. Label at an address into dst (exact match;
  * empty if none). A label set here goes into table "user". */
 int  apple2debug_label_address(apple2debug *d, const char *label);
-int  apple2debug_address_label(apple2debug *d, uint16_t addr, char *dst,
+int  apple2debug_address_label(apple2debug *d, uint32_t addr, char *dst,
                                int dstsz);
 /* Label addr (NULL or "" removes the user label there). Returns 0. */
-int  apple2debug_set_label(apple2debug *d, uint16_t addr, const char *label);
+int  apple2debug_set_label(apple2debug *d, uint32_t addr, const char *label);
 /* Lower-level: load a file into a named table (best effort; returns labels
  * added); the nearest label at or below addr with its offset (NULL if none);
  * a name's address (1 found). */
 int  apple2debug_symbols_load(apple2debug *d, const char *path,
                               const char *table);
-const char *apple2debug_symbol_at(apple2debug *d, uint16_t addr,
-                                  uint16_t *offset);
-int  apple2debug_symbol_find(apple2debug *d, const char *name, uint16_t *addr);
+const char *apple2debug_symbol_at(apple2debug *d, uint32_t addr,
+                                  uint32_t *offset);
+int  apple2debug_symbol_find(apple2debug *d, const char *name, uint32_t *addr);
 
 /* ---- breakpoints -------------------------------------------------------------- */
 typedef enum {
@@ -332,7 +364,7 @@ typedef enum {
 typedef struct {
     int id;                  /* never reused */
     int type;                /* apple2debug_bp_type bits */
-    uint16_t start, end;     /* an address range (soft switches included) */
+    uint32_t start, end;     /* an address range (soft switches included) */
     int enabled;
     unsigned hits;           /* times it fired (its condition true) */
     char condition[128];     /* an expression, "" for none */
@@ -344,12 +376,12 @@ typedef struct {
  * evaluate at run time stops rather than hides. */
 /* Execute breakpoint at addr: added if absent, removed if present. Returns 1
  * when one is now set. */
-int  apple2debug_breakpoint_toggle(apple2debug *d, uint16_t addr);
+int  apple2debug_breakpoint_toggle(apple2debug *d, uint32_t addr);
 /* 1 when an execute breakpoint is at addr (enabled or not). */
-int  apple2debug_breakpoint_check(apple2debug *d, uint16_t addr);
+int  apple2debug_breakpoint_check(apple2debug *d, uint32_t addr);
 /* Returns the new id, or -1 with the reason in err. */
-int  apple2debug_breakpoint_add(apple2debug *d, int type, uint16_t start,
-                                uint16_t end, const char *condition, char *err,
+int  apple2debug_breakpoint_add(apple2debug *d, int type, uint32_t start,
+                                uint32_t end, const char *condition, char *err,
                                 int errsz);
 void apple2debug_breakpoint_remove(apple2debug *d, int id);
 void apple2debug_breakpoint_enable(apple2debug *d, int id, int enabled);
@@ -362,11 +394,13 @@ void apple2debug_breakpoint_clear_hits(apple2debug *d);
 /* ---- the instruction trace ring ---------------------------------------------- */
 /* Records only while attached with tracing on. */
 typedef struct {
-    uint16_t pc, sp;
-    uint8_t a, x, y, p;
-    uint8_t len, bytes[3];
-    uint64_t cycles;
+    uint32_t pc;
+    uint16_t sp, a, x, y, d;
+    uint8_t p, dbr;
+    uint8_t cpu;            /* 0: 6502/65C02, 1: 65816 native, 2: emulation */
+    uint8_t len, bytes[4];
     int16_t line;
+    uint64_t cycles;
 } apple2debug_trace;
 void apple2debug_trace_enable(apple2debug *d, int on);
 int  apple2debug_trace_enabled(apple2debug *d);
@@ -382,20 +416,20 @@ enum { APPLE2DEBUG_TRACE_ALL = 0, APPLE2DEBUG_TRACE_BRANCHES,
 /* 1 if the entry passes the filter (BRANCHES: jumps, branches, calls,
  * returns; RANGE: pc in lo..hi). */
 int  apple2debug_trace_match(const apple2debug_trace *t, int filter,
-                             uint16_t lo, uint16_t hi);
+                             uint32_t lo, uint32_t hi);
 
 /* ---- memory search --------------------------------------------------------- */
 #define APPLE2DEBUG_SEARCH_NOCASE 1
 /* Stopped only (-1 while running). Finds up to max start addresses in from..to
  * where (mem & mask) == (pat & mask) for all n bytes. Returns the count. */
 int  apple2debug_search(apple2debug *d, const uint8_t *pat, int n, uint8_t mask,
-                        int flags, uint16_t from, uint16_t to, uint16_t *out,
+                        int flags, uint32_t from, uint32_t to, uint32_t *out,
                         int max);
 /* The next match after `from` (before it if backward), wrapping once.
  * Returns 1 and *found, 0 for none, -1 while running. */
 int  apple2debug_search_next(apple2debug *d, const uint8_t *pat, int n,
-                             uint8_t mask, int flags, uint16_t from,
-                             int backward, uint16_t *found);
+                             uint8_t mask, int flags, uint32_t from,
+                             int backward, uint32_t *found);
 
 /* ---- memory banks (read/write a bank without flipping soft switches) ------- */
 /* Implemented through AppleWin's own pointers (main, aux, language card, ROM),
@@ -426,24 +460,28 @@ int  apple2debug_bank_parse(const char *text, int *consumed);
 /* The addresses the bank covers (CURRENT/ROM-less: 0000-FFFF; MAIN/AUX 0000-BFFF;
  * LC1/LC2 D000-DFFF; LCHI E000-FFFF; ROM D000-FFFF, C100-FFFF on a //e).
  * Returns apple2debug_bank_valid. */
-int  apple2debug_bank_range(apple2debug *d, int bank, uint16_t *lo, uint16_t *hi);
+int  apple2debug_bank_range(apple2debug *d, int bank, uint32_t *lo, uint32_t *hi);
 /* 0 when absent (no aux RAM on a ][+, no LC on a ][), 1 present. CURRENT is always 1. */
 int  apple2debug_bank_valid(apple2debug *d, int bank);
 /* Returns n read; 0 if the bank is absent or the session is not running. Bytes
  * outside what the bank covers (LC1/LC2: outside $D000-$DFFF; LCHI: outside
  * $E000-$FFFF; ROM: outside $D000-$FFFF and the $C100-$CFFF internal ROM on a //e)
  * read as 0xFF; n is still returned if at least one byte is covered, else 0. */
-int  apple2debug_read_bank(apple2debug *d, int bank, uint16_t addr, uint8_t *dst, int n);
+int  apple2debug_read_bank(apple2debug *d, int bank, uint32_t addr, uint8_t *dst, int n);
 /* RAM banks only; ROM and uncovered addresses are ignored. */
-void apple2debug_write_bank(apple2debug *d, int bank, uint16_t addr, uint8_t value);
+void apple2debug_write_bank(apple2debug *d, int bank, uint32_t addr, uint8_t value);
 /* Like apple2debug_search for one bank; returns the count (-1 while running, 0 absent).
  * Addresses are the bank's own addresses. */
 int  apple2debug_search_bank(apple2debug *d, int bank, const uint8_t *pat, int n,
-                             uint8_t mask, int flags, uint16_t from, uint16_t to,
-                             uint16_t *out, int max);
+                             uint8_t mask, int flags, uint32_t from, uint32_t to,
+                             uint32_t *out, int max);
+/* Like apple2debug_search_next for one bank (0 when it is absent). */
+int  apple2debug_search_next_bank(apple2debug *d, int bank, const uint8_t *pat,
+                                  int n, uint8_t mask, int flags, uint32_t from,
+                                  int backward, uint32_t *found);
 /* Like apple2debug_disassemble but over a bank (the Disassembly tab stays CPU-view).
  * pc_line is -1 for any bank but CURRENT. */
-int  apple2debug_disassemble_bank(apple2debug *d, int bank, uint16_t addr,
+int  apple2debug_disassemble_bank(apple2debug *d, int bank, uint32_t addr,
                                   apple2debug_line *out, int max, int *pc_line);
 
 /* ---- files -------------------------------------------------------------------- */

@@ -141,10 +141,80 @@ QComboBox *SettingsDialog::addOptionRow(QFormLayout *form,
                     return;
                 apple2session_set_str(m_session, key, utf8.constData());
                 m_machineDirty = true;
+                showMachineRows();
             });
 
     form->addRow(label, combo);
     return combo;
+}
+
+void SettingsDialog::showMachineRows()
+{
+    const bool iigs = apple2session_machine_is_iigs(apple2session_get_str(m_session, "machine", ""));
+    if (!m_iigs)
+        return;
+    m_machineForm->setRowVisible(m_video, !iigs);
+    m_slots->setVisible(!iigs);
+    m_iigs->setVisible(iigs);
+}
+
+QWidget *SettingsDialog::iigsBox()
+{
+    auto *box = new QGroupBox(QStringLiteral("Apple IIgs"), this);
+    auto *form = new QFormLayout(box);
+    /* a machine option: applied by restarting when the dialog closes */
+    auto setInt = [this](const char *key, int def, int value) {
+        if (apple2session_get_int(m_session, key, def) == value)
+            return;
+        apple2session_set_int(m_session, key, value);
+        m_machineDirty = true;
+    };
+
+    auto *speed = new QComboBox(box);
+    for (int i = 0; const char *name = apple2session_iigs_speed_name(i); ++i)
+        speed->addItem(QString::fromUtf8(name));
+    speed->setCurrentIndex(apple2session_iigs_speed(m_session));
+    connect(speed, &QComboBox::currentIndexChanged, this,
+            [this](int i) { apple2session_iigs_set_speed(m_session, i); });
+    form->addRow(QStringLiteral("Speed"), speed);
+
+    auto *memory = new QComboBox(box);
+    for (int i = 0; const char *name = apple2session_iigs_memory_name(i); ++i) {
+        memory->addItem(QString::fromUtf8(name));
+        if (apple2session_iigs_memory_size(i) == apple2session_get_int(m_session, "iigs_memory", 8))
+            memory->setCurrentIndex(i);
+    }
+    connect(memory, &QComboBox::currentIndexChanged, this, [setInt](int i) {
+        setInt("iigs_memory", 8, apple2session_iigs_memory_size(i));
+    });
+    form->addRow(QStringLiteral("Expansion memory"), memory);
+
+    auto *rom = new QComboBox(box);
+    for (int i = 0; const char *name = apple2session_iigs_rom_name(m_session, i); ++i)
+        rom->addItem(QString::fromUtf8(name));
+    rom->setCurrentIndex(apple2session_get_int(m_session, "iigs_rom", 1) == 3 ? 1 : 0);
+    connect(rom, &QComboBox::currentIndexChanged, this,
+            [setInt](int i) { setInt("iigs_rom", 1, i == 1 ? 3 : 1); });
+    form->addRow(QStringLiteral("ROM version"), rom);
+
+    auto *boot = new QComboBox(box);
+    boot->addItems({ QStringLiteral("FujiNet"), QStringLiteral("Hard disk image") });
+    boot->setCurrentIndex(apple2session_get_int(m_session, "iigs_hd_first", 0) ? 1 : 0);
+    connect(boot, &QComboBox::currentIndexChanged, this,
+            [setInt](int i) { setInt("iigs_hd_first", 0, i); });
+    form->addRow(QStringLiteral("Start from"), boot);
+
+    auto *border = new QCheckBox(box);
+    border->setChecked(apple2session_get_int(m_session, "iigs_border", 0));
+    connect(border, &QCheckBox::toggled, this,
+            [this](bool on) { apple2session_iigs_set_border(m_session, on); });
+    form->addRow(QStringLiteral("Border"), border);
+
+    auto *note = new QLabel(QStringLiteral("Speed and Border apply at once. Its disk drives are in the "
+                                           "Media menu."), box);
+    note->setWordWrap(true);
+    form->addRow(note);
+    return box;
 }
 
 SettingsDialog::SettingsDialog(apple2session *session, QWidget *parent,
@@ -162,7 +232,8 @@ SettingsDialog::SettingsDialog(apple2session *session, QWidget *parent,
     auto *machineForm = new QFormLayout(machineBox);
     addOptionRow(machineForm, QStringLiteral("Model"), "machine",
                  apple2session_machine_name, apple2session_machine_name(0));
-    addOptionRow(machineForm, QStringLiteral("Video"), "video_mode",
+    m_machineForm = machineForm;
+    m_video = addOptionRow(machineForm, QStringLiteral("Video"), "video_mode",
                  apple2session_video_mode_name,
                  apple2session_video_mode_name(0));
     machineLayout->addWidget(machineBox);
@@ -185,6 +256,10 @@ SettingsDialog::SettingsDialog(apple2session *session, QWidget *parent,
     slotNote->setWordWrap(true);
     slotForm->addRow(slotNote);
     machineLayout->addWidget(slotBox);
+    m_slots = slotBox;
+    m_iigs = iigsBox();
+    machineLayout->addWidget(m_iigs);
+    showMachineRows();
 
     auto *fujinetBox = new QGroupBox(QStringLiteral("FujiNet"), this);
     auto *fujinetForm = new QFormLayout(fujinetBox);
