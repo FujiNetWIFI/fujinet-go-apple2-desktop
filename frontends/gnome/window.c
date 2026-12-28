@@ -27,6 +27,7 @@ struct _Apple2Window {
     Apple2Display *display;
     AdwToastOverlay *toasts;
     GtkMenuButton *menu_button;
+    GMenu *machine_menu;           /* the same: its combinations, Power Cycle */
     GMenu *disk_menu;              /* the IIgs drives, filled as the menu opens */
     int disk_drive;                /* the one the open dialog is for */
     unsigned pad_generation;       /* the pad set the last toast was for */
@@ -256,13 +257,15 @@ static void on_capture_changed(Apple2Display *display, gboolean on,
 
 /* ---- actions ------------------------------------------------------------ */
 
-static void action_reset(GSimpleAction *action, GVariant *param,
+static void action_combo(GSimpleAction *action, GVariant *param,
                          gpointer user_data)
 {
     Apple2Window *self = APPLE2_WINDOW(user_data);
+    const apple2session_combo *combo = apple2session_combo_run(
+        self->session, (apple2session_combo_id)g_variant_get_int32(param));
     (void)action;
-    (void)param;
-    apple2_window_run_sysaction(self, APPLE2SESSION_SYSACT_RESET);
+    if (combo)
+        apple2_window_toast(self, combo->name);
 }
 
 static void action_power_cycle(GSimpleAction *action, GVariant *param,
@@ -440,8 +443,20 @@ static void action_disk_eject(GSimpleAction *action, GVariant *param,
 }
 
 /* The drives and what is in them; empty (so not shown) on a //e. */
-static void fill_disk_menu(GtkMenuButton *button, GParamSpec *pspec,
-                           gpointer user_data)
+static void fill_machine_menu(Apple2Window *self)
+{
+    const apple2session_combo *combo;
+    int i;
+    g_menu_remove_all(self->machine_menu);
+    for (i = 0; (combo = apple2session_combo_at(self->session, i)); i++) {
+        g_autofree char *action = g_strdup_printf("win.combo(%d)", (int)combo->id);
+        g_menu_append(self->machine_menu, combo->label, action);
+    }
+    g_menu_append(self->machine_menu, "Power Cycle", "win.power-cycle");
+}
+
+static void fill_menus(GtkMenuButton *button, GParamSpec *pspec,
+                       gpointer user_data)
 {
     Apple2Window *self = APPLE2_WINDOW(user_data);
     int i;
@@ -449,6 +464,7 @@ static void fill_disk_menu(GtkMenuButton *button, GParamSpec *pspec,
 
     if (!gtk_menu_button_get_active(button))
         return;
+    fill_machine_menu(self);
     g_menu_remove_all(self->disk_menu);
     if (!apple2session_is_iigs(self->session))
         return;
@@ -533,17 +549,14 @@ static void action_about(GSimpleAction *action, GVariant *param,
 
 /* ---- construction ------------------------------------------------------- */
 
-static GMenu *build_menu(GMenu *disks)
+static GMenu *build_menu(GMenu *machine, GMenu *disks)
 {
     GMenu *menu = g_menu_new();
-    GMenu *machine = g_menu_new();
     GMenu *media = g_menu_new();
     GMenu *fujinet = g_menu_new();
     GMenu *view = g_menu_new();
     GMenu *tail = g_menu_new();
 
-    g_menu_append(machine, "Reset", "win.reset");
-    g_menu_append(machine, "Power Cycle", "win.power-cycle");
     g_menu_append_section(menu, "Machine", G_MENU_MODEL(machine));
 
     g_menu_append(media, "Import Disk Image…", "win.import-media");
@@ -564,7 +577,6 @@ static GMenu *build_menu(GMenu *disks)
     g_menu_append(tail, "About FujiNet Go Apple II", "win.about");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(tail));
 
-    g_object_unref(machine);
     g_object_unref(media);
     g_object_unref(fujinet);
     g_object_unref(view);
@@ -573,7 +585,7 @@ static GMenu *build_menu(GMenu *disks)
 }
 
 static const GActionEntry win_actions[] = {
-    {.name = "reset", .activate = action_reset},
+    {.name = "combo", .activate = action_combo, .parameter_type = "i"},
     {.name = "power-cycle", .activate = action_power_cycle},
     {.name = "import-media", .activate = action_import_media},
     {.name = "import-roms", .activate = action_import_roms},
@@ -643,10 +655,12 @@ GtkWidget *apple2_window_new(AdwApplication *app, apple2session *session)
     header = ADW_HEADER_BAR(adw_header_bar_new());
     self->menu_button = GTK_MENU_BUTTON(gtk_menu_button_new());
     gtk_menu_button_set_icon_name(self->menu_button, "open-menu-symbolic");
-    self->disk_menu = g_menu_new();     /* the window's for its life */
+    self->machine_menu = g_menu_new();  /* the window's for its life */
+    self->disk_menu = g_menu_new();
+    fill_machine_menu(self);
     g_signal_connect(self->menu_button, "notify::active",
-                     G_CALLBACK(fill_disk_menu), self);
-    menu = build_menu(self->disk_menu);
+                     G_CALLBACK(fill_menus), self);
+    menu = build_menu(self->machine_menu, self->disk_menu);
     gtk_menu_button_set_menu_model(self->menu_button, G_MENU_MODEL(menu));
     g_object_unref(menu);
     adw_header_bar_pack_end(header, GTK_WIDGET(self->menu_button));

@@ -96,9 +96,21 @@ and View menus have the rest.
 
 ## Reset and power
 
-- **Reset** is the Apple II's reset key (Control-Reset on an Apple IIgs).
-- **Power Cycle** is the power switch: the machine starts again from nothing, and
-  boots the card in slot 7 into CONFIG.
+- **Reset** is the Apple II's reset key (Control-Reset).
+- **Power Cycle** is the power switch: the machine starts again from nothing,
+  FujiNet with it, and boots the card in slot 7 into CONFIG.
+
+The Machine menu also has the key combinations of the machine that is running:
+
+| Machine | Item | Keys | Does |
+|---|---|---|---|
+| Apple //e | **Reboot** | Control-Open Apple-Reset | Starts the machine again and leaves FujiNet running |
+| Apple //e | **Self-Test** | Control-Closed Apple-Reset | Runs the ROM's test, which takes up to a minute; **Reset** or **Reboot** ends it |
+| Apple IIgs | **Reboot** | Control-Command-Reset | Starts the machine again and leaves FujiNet running |
+| Apple IIgs | **Startup Options** | Control-Option-Reset | The ROM's menu: the Control Panel, or standard settings |
+| Apple IIgs | **Desk Accessories** | Control-Command-Esc | The Desk Accessories menu, with the Control Panel in it |
+
+The older machines have only **Reset**, and the TK3000 has no **Self-Test**.
 
 ## The picture
 
@@ -331,8 +343,8 @@ It needs a graphics processor. Without one the pixels are sharp.
 
 The left <kbd>Alt</kbd> key is Command (the Apple key) and the right
 <kbd>Alt</kbd> key is Option. Command-Control-Esc opens the Desk Accessories
-menu, and the Control Panel in it. If your desktop keeps that combination, click
-it on the [Keyboard view](#keyboard-view), which shows the Apple IIgs's keyboard:
+menu, and the Control Panel in it. If your desktop keeps that combination, use
+**Desk Accessories** in the Machine menu, or click it on the [Keyboard view](#keyboard-view), which shows the Apple IIgs's keyboard:
 its Shift, Control, Option and Command keys all latch until the next key.
 
 Click the picture to give the mouse to the IIgs. <kbd>Ctrl+End</kbd> or the

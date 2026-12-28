@@ -460,8 +460,30 @@ int apple2session_copy_frame(apple2session *s, uint32_t *dst,
 /** Emulator thread                                                        **/
 /****************************************************************************/
 
+/* How long a combination's keys stay down, in frames. The ROM looks at the
+ * Apple keys soon after a reset; a key alone needs only to be seen. */
+#define COMBO_RESET_FRAMES 30
+#define COMBO_KEY_FRAMES   6
+
+/* The keys of a combination but Reset, down or up. Emulator thread. */
+static void combo_keys(const machine_ops *mach, int combo, int down)
+{
+    const int esc = combo == APPLE2SESSION_COMBO_DESK_ACC;
+    const int closed = combo == APPLE2SESSION_COMBO_STARTUP ||
+                       combo == APPLE2SESSION_COMBO_SELF_TEST;
+    const int open = esc || combo == APPLE2SESSION_COMBO_REBOOT;
+
+    if (esc && down) mach->key(1, APPLE2SESSION_KEYSYM_LCTRL, 0, 0, 0);
+    if (esc && !down) mach->key(0, APPLE2SESSION_KEYSYM_ESCAPE, 0, 1, 0);
+    if (open) mach->key(down, APPLE2SESSION_KEYSYM_LALT, 0, esc, 0);
+    if (closed) mach->key(down, APPLE2SESSION_KEYSYM_RALT, 0, 0, 0);
+    if (esc && down) mach->key(1, APPLE2SESSION_KEYSYM_ESCAPE, 0, 1, 0);
+    if (esc && !down) mach->key(0, APPLE2SESSION_KEYSYM_LCTRL, 0, 1, 0);
+}
+
 static void *emu_thread_main(void *arg)
 {
+    int combo = 0, combo_frames = 0;    /* the one held, and for how long yet */
     apple2session *s = arg;
     const machine_ops *const mach = s->mach;
     long next_us;
@@ -524,6 +546,18 @@ static void *emu_thread_main(void *arg)
                 mach->warm_reset();
         }
 
+        if ((req = s->combo_request) != 0) {
+            s->combo_request = 0;
+            if (combo_frames) combo_keys(mach, combo, 0);
+            combo = req - 1;
+            combo_keys(mach, combo, 1);
+            if (combo != APPLE2SESSION_COMBO_DESK_ACC) mach->warm_reset();
+            combo_frames = combo == APPLE2SESSION_COMBO_DESK_ACC ? COMBO_KEY_FRAMES
+                                                                 : COMBO_RESET_FRAMES;
+        } else if (combo_frames && --combo_frames == 0) {
+            combo_keys(mach, combo, 0);
+        }
+
         if (mach == &machine_iigs && s->iigs_disk_pending)
             iigs_apply_disks(s);
 
@@ -584,6 +618,13 @@ static void *emu_thread_main(void *arg)
                 next_us = now; /* behind: don't accumulate debt */
             }
         }
+    }
+
+    /* Stopped with a combination held: KEGS keeps its modifiers from one start
+     * to the next, and takes keys only as a frame begins. */
+    if (combo_frames) {
+        combo_keys(mach, combo, 0);
+        mach->run_frame();
     }
 
     /* The engine lets go of the core before it is torn down. */
@@ -762,6 +803,7 @@ int apple2session_start(apple2session *s, const apple2session_start_opts *opts)
 
     s->stop_flag = 0;
     s->reset_request = 0;
+    s->combo_request = 0;
     s->iigs_disk_pending = 0;
     s->last_error[0] = '\0';
     s->link_reboot = s->fujinet_external;
@@ -977,6 +1019,48 @@ void apple2session_reset(apple2session *s, int mode)
     /* Latched here and applied by the emulator thread between frames. */
     s->reset_request = mode ? 2 : 1;
     pthread_mutex_unlock(&s->lifecycle_mtx);
+}
+
+static const apple2session_combo k_combos_ii[] = {
+    { APPLE2SESSION_COMBO_RESET, "Reset", "Reset (Control-Reset)" },
+};
+static const apple2session_combo k_combos_iie[] = {      /* Self-Test last */
+    { APPLE2SESSION_COMBO_RESET, "Reset", "Reset (Control-Reset)" },
+    { APPLE2SESSION_COMBO_REBOOT, "Reboot", "Reboot (Control-Open Apple-Reset)" },
+    { APPLE2SESSION_COMBO_SELF_TEST, "Self-Test", "Self-Test (Control-Closed Apple-Reset)" },
+};
+static const apple2session_combo k_combos_iigs[] = {
+    { APPLE2SESSION_COMBO_RESET, "Reset", "Reset (Control-Reset)" },
+    { APPLE2SESSION_COMBO_REBOOT, "Reboot", "Reboot (Control-Command-Reset)" },
+    { APPLE2SESSION_COMBO_STARTUP, "Startup Options", "Startup Options (Control-Option-Reset)" },
+    { APPLE2SESSION_COMBO_DESK_ACC, "Desk Accessories", "Desk Accessories (Control-Command-Esc)" },
+};
+#define COUNT_OF(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+const apple2session_combo *apple2session_combo_at(apple2session *s, int idx)
+{
+    const apple2session_combo *list = k_combos_ii;
+    int n = COUNT_OF(k_combos_ii);
+    if (apple2session_is_iigs(s)) {
+        list = k_combos_iigs;
+        n = COUNT_OF(k_combos_iigs);
+    } else if (s->running && strstr(s->opt_machine, "//e")) {
+        list = k_combos_iie;
+        n = COUNT_OF(k_combos_iie) - (strstr(s->opt_machine, "TK3000") != NULL);
+    }
+    return idx >= 0 && idx < n ? &list[idx] : NULL;
+}
+
+const apple2session_combo *apple2session_combo_run(apple2session *s,
+                                                   apple2session_combo_id id)
+{
+    const apple2session_combo *c = NULL;
+    int i;
+    pthread_mutex_lock(&s->lifecycle_mtx);
+    for (i = 0; s->running && (c = apple2session_combo_at(s, i)) && c->id != id; i++) { }
+    if (c) s->combo_request = (int)id + 1;
+    pthread_mutex_unlock(&s->lifecycle_mtx);
+    return c;
 }
 
 /****************************************************************************/

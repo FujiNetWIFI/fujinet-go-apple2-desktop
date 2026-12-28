@@ -4,7 +4,6 @@
 
 #define IDI_APPICON         101
 
-#define IDM_RESET           201
 #define IDM_POWER_CYCLE     202
 #define IDM_IMPORT_MEDIA    203
 #define IDM_IMPORT_ROMS     204
@@ -42,5 +41,7 @@
 #define IDM_IIGS_MONITOR    2021    /* AppleColor RGB, sharp pixels */
 #define IDM_IIGS_INSERT     2030    /* + drive */
 #define IDM_IIGS_EJECT      2040
+#define IDM_COMBO_BASE      2050    /* + apple2session_combo_id */
+#define IDM_COMBO_LAST      2059
 
 #endif

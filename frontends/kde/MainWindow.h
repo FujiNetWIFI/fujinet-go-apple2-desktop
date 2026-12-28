@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <QList>
 #include <QMainWindow>
 #include <QTimer>
 
@@ -23,6 +24,7 @@ private:
     void applyDisplaySettings();
     void restartSession();
     void watchMouse();
+    void fillMachineMenu();
     void fillDisksMenu();
     void insertDisk(int drive);
     void useSoftwareDisplay();
@@ -38,6 +40,9 @@ private:
 
     apple2session *m_session;
     DisplayView *m_display;
+    QMenu *m_machine = nullptr;
+    QAction *m_powerCycle = nullptr;    /* the combinations go above it */
+    QList<QAction *> m_combos;
     QMenu *m_disks = nullptr;       /* the IIgs's own drives */
     QTimer m_tickTimer;
     unsigned m_padGen = 0;

@@ -225,8 +225,32 @@ void apple2session_paddle(apple2session *s, float x, float y);
 void apple2session_paddle_button(apple2session *s, int button, int pressed);
 
 /* mode 0 = warm reset (Ctrl-Reset, drops to BASIC),
- * mode 1 = cold reset / power cycle (Ctrl-OpenApple-Reset, reboots). */
+ * mode 1 = power cycle: memory is lost and FujiNet restarts too. */
 void apple2session_reset(apple2session *s, int mode);
+
+/* The key combinations the running machine answers, for the Machine menu: the
+ * reset key with the Apple keys (the ROM looks at those as it starts), and the
+ * IIgs's desk accessories. A ][ or ][+ has only Control-Reset. Not offered: the
+ * IIgs's self-test, which finds a RAM fault in KEGS that is not there, and the
+ * TK3000's, which hangs in AppleWin. */
+typedef enum {
+    APPLE2SESSION_COMBO_RESET = 0,   /* Control-Reset */
+    APPLE2SESSION_COMBO_REBOOT,      /* + Open Apple / Command */
+    APPLE2SESSION_COMBO_STARTUP,     /* IIgs: + Option, the ROM's startup options */
+    APPLE2SESSION_COMBO_SELF_TEST,   /* //e: + Closed Apple */
+    APPLE2SESSION_COMBO_DESK_ACC     /* IIgs: Control-Command-Esc */
+} apple2session_combo_id;
+typedef struct {
+    apple2session_combo_id id;
+    const char *name;           /* "Reboot": also the notice to show */
+    const char *label;          /* "Reboot (Control-Command-Reset)" */
+} apple2session_combo;
+/* idx from 0 until NULL. Static data; ask again whenever a menu opens. */
+const apple2session_combo *apple2session_combo_at(apple2session *s, int idx);
+/* Press one, on the emulator thread; the keys are let go by themselves. Returns
+ * its entry, or NULL when the running machine does not have it. UI thread. */
+const apple2session_combo *apple2session_combo_run(apple2session *s,
+                                                   apple2session_combo_id id);
 
 /* Translate a desktop key event to the libretro triple the core expects.
  * keysym is an X11/xkb keysym, unicode the translated character (0 if none),

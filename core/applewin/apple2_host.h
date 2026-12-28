@@ -71,7 +71,7 @@ void apple2host_get_geometry(int *width, int *height);
 double apple2host_frame_rate(void);
 
 /* Warm reset (Ctrl-Reset -- drops to BASIC) and cold reset / power cycle
- * (Ctrl-OpenApple-Reset -- re-runs the autostart ROM and reboots). */
+ * (the power switch -- clears memory, re-runs the autostart ROM and reboots). */
 void apple2host_ctrl_reset(void);
 void apple2host_power_cycle(void);
 

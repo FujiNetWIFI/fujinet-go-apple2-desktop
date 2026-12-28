@@ -194,6 +194,24 @@ void MainWindow::watchMouse()
 }
 
 /* The IIgs's own drives and what is in them, as the menu opens. */
+/* The running machine's key combinations, as the Machine menu opens. */
+void MainWindow::fillMachineMenu()
+{
+    qDeleteAll(m_combos);
+    m_combos.clear();
+    for (int i = 0; const apple2session_combo *combo = apple2session_combo_at(m_session, i); ++i) {
+        const auto id = combo->id;
+        auto *action = new QAction((id == APPLE2SESSION_COMBO_RESET ? QStringLiteral("&") : QString()) +
+                                       QString::fromUtf8(combo->label), m_machine);
+        connect(action, &QAction::triggered, this, [this, id] {
+            if (const apple2session_combo *done = apple2session_combo_run(m_session, id))
+                status(QString::fromUtf8(done->name));
+        });
+        m_machine->insertAction(m_powerCycle, action);
+        m_combos.append(action);
+    }
+}
+
 void MainWindow::fillDisksMenu()
 {
     m_disks->clear();
@@ -273,11 +291,11 @@ void MainWindow::importSystemRoms()
 
 void MainWindow::buildMenus()
 {
-    QMenu *machine = menuBar()->addMenu(QStringLiteral("&Machine"));
-    machine->addAction(QStringLiteral("&Reset"), this,
-                       [this] { runSysaction(APPLE2SESSION_SYSACT_RESET); });
-    machine->addAction(QStringLiteral("&Power Cycle"), this,
-                       [this] { runSysaction(APPLE2SESSION_SYSACT_POWER); });
+    QMenu *machine = m_machine = menuBar()->addMenu(QStringLiteral("&Machine"));
+    m_powerCycle = machine->addAction(QStringLiteral("&Power Cycle"), this,
+                                      [this] { runSysaction(APPLE2SESSION_SYSACT_POWER); });
+    fillMachineMenu();
+    connect(machine, &QMenu::aboutToShow, this, &MainWindow::fillMachineMenu);
     machine->addSeparator();
     machine->addAction(QStringLiteral("&Quit"), QKeySequence::Quit, qApp,
                        &QApplication::quit);

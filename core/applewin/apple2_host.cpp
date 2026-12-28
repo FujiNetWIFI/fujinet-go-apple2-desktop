@@ -45,7 +45,7 @@
 // statically linked from the core). Forward-declared with C++ linkage rather
 // than via Utilities.h, which drags in the frame/interface machinery.
 //   CtrlReset()         : warm reset  (Ctrl-Reset)
-//   ResetMachineState() : power-cycle (Ctrl-OpenApple-Reset)
+//   ResetMachineState() : power-cycle (the power switch)
 void CtrlReset();
 void ResetMachineState();
 

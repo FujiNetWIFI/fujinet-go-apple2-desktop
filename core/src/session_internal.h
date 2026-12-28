@@ -84,6 +84,8 @@ struct apple2session {
      * between frames: 0 none, 1 warm, 2 cold. AppleWin's reset entry points
      * touch core state that retro_run owns. */
     volatile int reset_request;
+    /* A key combination asked for the same way: its id + 1, 0 = none. */
+    volatile int combo_request;
 
     /* Handshake: the emulator thread publishes whether the core came up, so
      * apple2session_start can wait for AppleWin's SmartPort listener to be

@@ -51,6 +51,7 @@ static HWND g_log_window;
 static HWND g_log_edit;
 static HMENU g_menu;
 static HMENU g_machine_menu, g_media_menu, g_disks_menu;
+static int g_combo_count;           /* the combinations atop the Machine menu */
 
 /* the IIgs's mouse */
 static int g_captured, g_button, g_abs_have;
@@ -387,17 +388,31 @@ static void fill_disks_menu(void)
     }
 }
 
+/* The running machine's key combinations, first in the Machine menu. */
+static void fill_combos(HMENU menu)
+{
+    const apple2session_combo *combo;
+    char label[80];
+    for (; g_combo_count > 0; g_combo_count--) DeleteMenu(menu, 0, MF_BYPOSITION);
+    for (; (combo = apple2session_combo_at(g_session, g_combo_count)); g_combo_count++) {
+        snprintf(label, sizeof(label), "%s%s", g_combo_count ? "" : "&", combo->label);
+        InsertMenuA(menu, (UINT)g_combo_count, MF_BYPOSITION | MF_STRING,
+                    IDM_COMBO_BASE + (UINT)combo->id, label);
+    }
+}
+
 static void sync_iigs_menus(void)
 {
     const UINT on = apple2session_machine_is_iigs(apple2session_get_str(g_session, "machine", ""))
                         ? MF_ENABLED : MF_GRAYED;
     const UINT off = on == MF_ENABLED ? MF_GRAYED : MF_ENABLED;
+    const int model = g_combo_count + 2;
     int i, n = 0, sel = 0;
 
-    /* Machine: Reset, Power Cycle, -, Model, Video, slots 3-7, Apple IIgs */
+    /* Machine: combinations, Power Cycle, -, Model, Video, slots 3-7, Apple IIgs */
     for (i = 1; i < OPTION_MENU_COUNT; i++)
-        EnableMenuItem(g_machine_menu, (UINT)(3 + i), MF_BYPOSITION | off);
-    EnableMenuItem(g_machine_menu, (UINT)(3 + OPTION_MENU_COUNT), MF_BYPOSITION | on);
+        EnableMenuItem(g_machine_menu, (UINT)(model + i), MF_BYPOSITION | off);
+    EnableMenuItem(g_machine_menu, (UINT)(model + OPTION_MENU_COUNT), MF_BYPOSITION | on);
     EnableMenuItem(g_media_menu, 2, MF_BYPOSITION | on);
 
     CheckMenuRadioItem(g_menu, IDM_IIGS_SPEED_BASE, IDM_IIGS_SPEED_BASE + APPLE2_IIGS_SPEED_UNLIMITED,
@@ -462,7 +477,7 @@ static HMENU build_menu(void)
     HMENU help = CreatePopupMenu();
     int i;
 
-    AppendMenuA(machine, MF_STRING, IDM_RESET, "&Reset");
+    fill_combos(machine);
     AppendMenuA(machine, MF_STRING, IDM_POWER_CYCLE, "&Power Cycle");
     AppendMenuA(machine, MF_SEPARATOR, 0, NULL);
     for (i = 0; i < OPTION_MENU_COUNT; i++)
@@ -1020,6 +1035,12 @@ static void on_command(HWND hwnd, UINT cmd)
     }
     if (iigs_command(hwnd, cmd))
         return;
+    if (cmd >= IDM_COMBO_BASE && cmd <= IDM_COMBO_LAST) {
+        const apple2session_combo *combo =
+            apple2session_combo_run(g_session, (apple2session_combo_id)(cmd - IDM_COMBO_BASE));
+        if (combo) notice(combo->name);
+        return;
+    }
     if (cmd >= IDM_ASPECT_BASE && cmd <= IDM_ASPECT_BASE + 2) {
         g_aspect_mode = (int)(cmd - IDM_ASPECT_BASE);
         apple2session_set_int(g_session, "aspect_mode", g_aspect_mode);
@@ -1030,7 +1051,6 @@ static void on_command(HWND hwnd, UINT cmd)
     }
 
     switch (cmd) {
-    case IDM_RESET:       apple2session_reset(g_session, 0); break;
     case IDM_POWER_CYCLE: apple2session_reset(g_session, 1); break;
     case IDM_IMPORT_MEDIA: import_media(hwnd); break;
     case IDM_IMPORT_ROMS:  import_roms(hwnd); break;
@@ -1119,6 +1139,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_INITMENUPOPUP:
         if ((HMENU)wp == g_media_menu) fill_disks_menu();
+        if ((HMENU)wp == g_machine_menu) fill_combos(g_machine_menu);
         break;
     case WM_ENTERMENULOOP:
     case WM_CANCELMODE:

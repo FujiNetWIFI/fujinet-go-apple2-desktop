@@ -52,7 +52,7 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     NSTextView *_logView;
     NSTimer *_logTimer;
     Apple2SettingsWindow *_settings;
-    NSMenu *_mediaMenu, *_disksMenu;
+    NSMenu *_machineMenu, *_mediaMenu, *_disksMenu;
     NSMenuItem *_disksItem;          /* the IIgs's own drives */
     Apple2ControllersWindow *_controllers;
     NSTextField *_toast;             /* over the picture, fades */
@@ -91,10 +91,24 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 
 /* ---- actions ------------------------------------------------------------- */
 
-- (void)resetMachine:(id)sender
+- (void)runCombo:(NSMenuItem *)sender
 {
-    (void)sender;
-    [self runSysaction:APPLE2SESSION_SYSACT_RESET];
+    const apple2session_combo *combo =
+        apple2session_combo_run(_session, (apple2session_combo_id)sender.tag);
+    if (combo) [self showToast:@(combo->name)];
+}
+
+/* The running machine's key combinations, and Power Cycle. */
+- (void)fillMachineMenu
+{
+    const apple2session_combo *combo;
+    [_machineMenu removeAllItems];
+    for (int i = 0; (combo = apple2session_combo_at(_session, i)); i++) {
+        NSMenuItem *item = [self item:@(combo->label) action:@selector(runCombo:) key:@""];
+        item.tag = combo->id;
+        [_machineMenu addItem:item];
+    }
+    [_machineMenu addItem:[self item:@"Power Cycle" action:@selector(powerCycle:) key:@""]];
 }
 
 - (void)powerCycle:(id)sender
@@ -125,9 +139,11 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
                 @"FujiNet ▸ Configuration."];
 }
 
-/* The IIgs's own drives and what is in them, as the Media menu opens. */
+/* As a menu opens: the machine's combinations, or the IIgs's own drives and what
+ * is in them. */
 - (void)menuNeedsUpdate:(NSMenu *)menu
 {
+    if (menu == _machineMenu) [self fillMachineMenu];
     if (menu != _mediaMenu) return;
     _disksItem.hidden = !apple2session_is_iigs(_session);
     [_disksMenu removeAllItems];
@@ -453,12 +469,9 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 
     NSMenuItem *machineItem = [[NSMenuItem alloc] init];
     NSMenu *machine = [[NSMenu alloc] initWithTitle:@"Machine"];
-    [machine addItem:[self item:@"Reset"
-                         action:@selector(resetMachine:)
-                            key:@""]];
-    [machine addItem:[self item:@"Power Cycle"
-                         action:@selector(powerCycle:)
-                            key:@""]];
+    machine.delegate = self;         /* menuNeedsUpdate: */
+    _machineMenu = machine;
+    [self fillMachineMenu];
     machineItem.submenu = machine;
     [menubar addItem:machineItem];
 
