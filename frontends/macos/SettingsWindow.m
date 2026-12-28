@@ -244,9 +244,9 @@ static const option_row kOptionRows[] = {
 /* The address field is live only with the external FujiNet on. */
 - (void)externalChanged:(NSButton *)sender
 {
-    const int on = sender.state == NSControlStateValueOn;
-    apple2session_set_int(_session, "fujinet_external", on);
-    _externalField.enabled = on != 0;
+    const int enabled = sender.state == NSControlStateValueOn;
+    apple2session_set_int(_session, "fujinet_external", enabled);
+    _externalField.enabled = enabled != 0;
     _restart = YES;
 }
 
@@ -304,9 +304,9 @@ static const option_row kOptionRows[] = {
  * own control; it just follows scanlines. */
 - (void)scanlinesChanged:(NSButton *)sender
 {
-    const int on = sender.state == NSControlStateValueOn;
-    apple2session_set_int(_session, "scanlines", on);
-    apple2session_set_int(_session, "smooth_scaling", on);
+    const int enabled = sender.state == NSControlStateValueOn;
+    apple2session_set_int(_session, "scanlines", enabled);
+    apple2session_set_int(_session, "smooth_scaling", enabled);
     _restart = YES;
     if (_onDisplay) _onDisplay();
 }
@@ -388,15 +388,16 @@ static const option_row kOptionRows[] = {
 - (void)fitWindow
 {
     NSView *content = _window.contentView;
+    if (!content) return;
     [self.pane layoutSubtreeIfNeeded];
     const NSSize want = self.pane.fittingSize;
-    const CGFloat dw = want.width - NSWidth(content.frame);
-    const CGFloat dh = want.height - NSHeight(content.frame);
-    if (dw == 0 && dh == 0) return;
+    const CGFloat wider = want.width - NSWidth(content.frame);
+    const CGFloat taller = want.height - NSHeight(content.frame);
+    if (wider == 0 && taller == 0) return;
     NSRect frame = _window.frame;
-    frame.size.width += dw;
-    frame.size.height += dh;
-    frame.origin.y -= dh;
+    frame.size.width += wider;
+    frame.size.height += taller;
+    frame.origin.y -= taller;
     const BOOL animate = _window.visible &&
         !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     [_window setFrame:frame display:YES animate:animate];
@@ -447,6 +448,12 @@ static const option_row kOptionRows[] = {
         [self selectPane:name];
     }
     [_window makeKeyAndOrderFront:nil];
+}
+
+- (NSView *)paneWithoutWindow:(NSString *)name
+{
+    if (!_panes) [self buildPanes];
+    return _panes[name];
 }
 
 - (void)windowWillClose:(NSNotification *)note

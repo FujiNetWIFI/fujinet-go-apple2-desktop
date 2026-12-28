@@ -304,6 +304,9 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Settings test, in full
+        if: always()
+        run: ctest --test-dir build -R '^settings$' -V
       # What the Settings window looks like, for whoever has no Mac.
       - name: Upload the Settings pictures
         if: always()

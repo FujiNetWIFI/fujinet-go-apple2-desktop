@@ -25,6 +25,6 @@
 /* A pop-up with these titles, as wide as every other one. */
 NSPopUpButton *Apple2SettingsPopUp(NSArray<NSString *> *titles, NSInteger selected,
                                    id target, SEL action);
-NSButton *Apple2SettingsCheckBox(NSString *title, BOOL on, id target, SEL action);
+NSButton *Apple2SettingsCheckBox(NSString *title, BOOL checked, id target, SEL action);
 NSTextField *Apple2SettingsField(NSString *text, NSString *placeholder,
                                  id target, SEL action);

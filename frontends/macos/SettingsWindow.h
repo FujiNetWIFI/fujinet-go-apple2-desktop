@@ -29,6 +29,9 @@
 /* "Machine", "FujiNet", "Display" or "Input"; anything else is Machine. */
 - (void)showPane:(NSString *)name;
 + (NSArray<NSString *> *)paneNames;
+/* The pane by itself, for a test with no window server: call it on an object
+ * whose window was never shown. */
+- (NSView *)paneWithoutWindow:(NSString *)name;
 
 @property (nonatomic, readonly) NSWindow *window;
 @property (nonatomic, readonly) NSView *pane;       /* the one shown */

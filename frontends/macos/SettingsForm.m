@@ -100,10 +100,10 @@ NSPopUpButton *Apple2SettingsPopUp(NSArray<NSString *> *titles, NSInteger select
     return popup;
 }
 
-NSButton *Apple2SettingsCheckBox(NSString *title, BOOL on, id target, SEL action)
+NSButton *Apple2SettingsCheckBox(NSString *title, BOOL checked, id target, SEL action)
 {
     NSButton *box = [NSButton checkboxWithTitle:title target:target action:action];
-    box.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    box.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
     return box;
 }
 
