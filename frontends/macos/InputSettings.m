@@ -2,7 +2,6 @@
  * Apple2InputPane -- see InputSettings.h. Enable gamepads applies when the
  * Settings window closes (the pad thread starts or stops with the session); the
  * controller, its colour and the port a gamepad plays apply at once.
- * NOT RUN-VERIFIED on macOS: the first real compile is the macOS CI job.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -10,19 +9,9 @@
 
 #import "InputSettings.h"
 
-#import "help/HelpWindow.h"
+#import "SettingsForm.h"
 
 #include "bindings.h"
-
-#define PANE_W 560.0
-#define PANE_H 330.0
-
-static NSTextField *label(NSString *text, NSRect frame)
-{
-    NSTextField *field = [NSTextField labelWithString:text];
-    field.frame = frame;
-    return field;
-}
 
 @implementation Apple2InputPane {
     apple2session *_session;
@@ -30,8 +19,6 @@ static NSTextField *label(NSString *text, NSRect frame)
     void (^_changed)(void);
     void (^_restart)(void);
     NSView *_view;
-    NSPopUpButton *_modePopup;
-    NSPopUpButton *_modelPopup;
     NSPopUpButton *_padList;
     NSPopUpButton *_padPort;
     NSTimer *_padTimer;
@@ -177,61 +164,38 @@ static NSTextField *label(NSString *text, NSRect frame)
 
 - (void)build
 {
-    _view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, PANE_W, PANE_H)];
-    const CGFloat top = PANE_H;
+    Apple2SettingsForm *form = [[Apple2SettingsForm alloc] init];
+    _view = form;
 
-    NSButton *enable = [NSButton checkboxWithTitle:@"Enable gamepads" target:self action:@selector(padsToggled:)];
-    enable.state = apple2session_get_int(_session, "enable_gamepad", 1) ? NSControlStateValueOn : NSControlStateValueOff;
-    enable.frame = NSMakeRect(16, top - 36, 220, 22);
-    [_view addSubview:enable];
+    [form addLabel:@"Controller"
+           control:Apple2SettingsPopUp(@[ @"Joystick", @"Paddles" ],
+                                       apple2session_controller_mode(_session) == APPLE2_MODE_PADDLES,
+                                       self, @selector(modeChanged:))];
+    [form addLabel:@"Joystick colour"
+           control:Apple2SettingsPopUp(@[ @"Beige (IIe)", @"Platinum (IIc)" ],
+                                       apple2session_controller_model(_session) == APPLE2_MODEL_IIC,
+                                       self, @selector(modelChanged:))];
+    [form addNote:@"What is plugged into the game port. These apply at once."];
 
-    [_view addSubview:label(@"Controller", NSMakeRect(16, top - 74, 120, 20))];
-    _modePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(140, top - 78, 150, 26) pullsDown:NO];
-    [_modePopup addItemsWithTitles:@[@"Joystick", @"Paddles"]];
-    [_modePopup selectItemAtIndex:apple2session_controller_mode(_session) == APPLE2_MODE_PADDLES ? 1 : 0];
-    _modePopup.target = self;
-    _modePopup.action = @selector(modeChanged:);
-    [_view addSubview:_modePopup];
-    _modelPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(298, top - 78, 150, 26) pullsDown:NO];
-    [_modelPopup addItemsWithTitles:@[@"Beige (IIe)", @"Platinum (IIc)"]];
-    [_modelPopup selectItemAtIndex:apple2session_controller_model(_session) == APPLE2_MODEL_IIC ? 1 : 0];
-    _modelPopup.target = self;
-    _modelPopup.action = @selector(modelChanged:);
-    [_view addSubview:_modelPopup];
+    [form beginGroup];
+    [form addLabel:nil
+           control:Apple2SettingsCheckBox(@"Enable gamepads",
+                                          apple2session_get_int(_session, "enable_gamepad", 1) != 0,
+                                          self, @selector(padsToggled:))];
+    [form addNote:@"Restarts the machine when this window closes."];
+    _padList = Apple2SettingsPopUp(@[], 0, self, @selector(padSelected:));
+    [form addLabel:@"Gamepad" control:_padList];
+    _padPort = Apple2SettingsPopUp(@[], 0, self, @selector(padPortChanged:));
+    [form addLabel:@"Port" control:_padPort];
+    [form addNote:@"The port the chosen gamepad plays. Applies at once."];
 
-    [_view addSubview:label(@"Gamepad", NSMakeRect(16, top - 114, 120, 20))];
-    _padList = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(140, top - 118, 230, 26) pullsDown:NO];
-    _padList.target = self;
-    _padList.action = @selector(padSelected:);
-    [_view addSubview:_padList];
-    _padPort = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(378, top - 118, 124, 26) pullsDown:NO];
-    _padPort.target = self;
-    _padPort.action = @selector(padPortChanged:);
-    [_view addSubview:_padPort];
-
-    NSButton *reset = [NSButton buttonWithTitle:@"Reset Controls" target:self action:@selector(resetControls:)];
-    reset.frame = NSMakeRect(16, top - 168, 130, 28);
-    [_view addSubview:reset];
-    NSButton *open = [NSButton buttonWithTitle:@"Open Controllers" target:self action:@selector(openControllers:)];
-    open.frame = NSMakeRect(156, top - 168, 150, 28);
-    [_view addSubview:open];
-
-    NSTextField *note = [NSTextField wrappingLabelWithString:
-        @"The controller and its colour and the port a gamepad plays apply at once. Keys and gamepad "
-        @"buttons are re-mapped in the Controllers window (View > Controllers, Cmd+K or F9): click Map, "
-        @"choose a control, then press the key or the gamepad button. Reset Controls puts the defaults "
-        @"back. Turning gamepads on or off applies when this window is closed."];
-    note.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
-    note.textColor = NSColor.secondaryLabelColor;
-    note.frame = NSMakeRect(16, top - 260, PANE_W - 32, 80);
-    [_view addSubview:note];
-
-    /* AppKit resizes a tab's view to the tab: everything stays at the top,
-     * except the Help button at the bottom */
-    for (NSView *sub in [_view subviews])
-        [sub setAutoresizingMask:NSViewMinYMargin];
-    NSButton *help = Apple2HelpButton(@"prefs/Input");
-    [help setFrameOrigin:NSMakePoint(16, 12)];
-    [_view addSubview:help];
+    [form beginGroup];
+    NSStackView *buttons = [NSStackView stackViewWithViews:@[
+        [NSButton buttonWithTitle:@"Open Controllers" target:self action:@selector(openControllers:)],
+        [NSButton buttonWithTitle:@"Reset Controls" target:self action:@selector(resetControls:)],
+    ]];
+    [form addLabel:nil control:buttons];
+    [form addNote:@"Keys and gamepad buttons are mapped in the Controllers window (\u2318K or F9). "
+                  @"Reset Controls puts the defaults back."];
 }
 @end

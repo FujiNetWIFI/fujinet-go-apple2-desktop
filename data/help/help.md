@@ -423,7 +423,9 @@ every frontend of the app on the computer.
 
 <!-- only: macos -->
 
-On a Mac this window is called **Settings** (⌘,).
+On a Mac this window is called **Settings** (⌘,). The icons at its top choose
+the page: **Machine** (with the slots, or the IIgs's settings), **FujiNet**,
+**Display** and **Input**.
 
 <!-- end -->
 
@@ -479,6 +481,7 @@ Controllers**. `APPLE2_OPEN_INPUT_SETTINGS=1` opens it at launch.
   [An external FujiNet](#an-external-fujinet); setting
   `fujinet_external_addr`).
 
+<!-- context: prefs/Display -->
 ## Display settings
 
 - **Aspect ratio**: *TV (4:3)*, *Square pixels* or *Integer scale* (setting

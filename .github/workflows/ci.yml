@@ -304,6 +304,14 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      # What the Settings window looks like, for whoever has no Mac.
+      - name: Upload the Settings pictures
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: macos-settings-pictures
+          path: build/settings-pictures
+          if-no-files-found: warn
       - name: Verify the FujiNet runtime was built and exports its entry points
         run: |
           LIB=tools/fujinet/work/out/libfujinet.dylib

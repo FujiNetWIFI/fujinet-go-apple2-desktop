@@ -13,6 +13,8 @@ add_executable(fujinet-go-apple2-macos MACOSX_BUNDLE
   AppDelegate.m
   Apple2KeyForward.m
   InputSettings.m
+  SettingsForm.m
+  SettingsWindow.m
   DisplayView.m
   controllers/ControllersWindow.m
   help/HelpWindow.m
@@ -76,3 +78,20 @@ else()
   message(STATUS
     "macOS frontend: FujiNet runtime disabled; the app will run without FujiNet")
 endif()
+
+# The Settings window's panes: nothing cut off or overlapping. It leaves a
+# picture of each in settings-pictures, which CI uploads.
+add_executable(settings_test
+  settings_test.m
+  SettingsWindow.m
+  SettingsForm.m
+  InputSettings.m
+  help/HelpWindow.m
+)
+target_link_libraries(settings_test PRIVATE apple2session "-framework Cocoa")
+target_include_directories(settings_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${CMAKE_SOURCE_DIR}/core/src")
+target_compile_options(settings_test PRIVATE -Wall -Wextra -fobjc-arc)
+add_test(NAME settings COMMAND settings_test "${CMAKE_BINARY_DIR}/settings-pictures")
+set_tests_properties(settings PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)

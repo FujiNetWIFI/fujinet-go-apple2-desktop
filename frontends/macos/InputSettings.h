@@ -1,5 +1,5 @@
 /*
- * Apple2InputPane -- the Input tab of the macOS Settings window: Enable
+ * Apple2InputPane -- the Input pane of the macOS Settings window: Enable
  * gamepads, the controller plugged into the game port (Joystick or Paddles) and
  * its colour, each gamepad and the port it plays, Reset Controls and Open
  * Controllers. See InputSettings.m.

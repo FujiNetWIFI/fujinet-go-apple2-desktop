@@ -4,11 +4,6 @@
  * windows. Mirrors the GTK/Qt/Win32 frontends over the same apple2session
  * API, with the native debugger window in debugger/DebuggerWindow.m.
  *
- * The machine and slot settings are the libretro core's own option LABELS
- * (strings), not indices -- so the Settings popups are generated from
- * apple2session_machine_name() and friends, and a card added upstream shows
- * up here with no edit.
- *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -19,7 +14,7 @@
 #import <WebKit/WebKit.h>
 
 #import "DisplayView.h"
-#import "InputSettings.h"
+#import "SettingsWindow.h"
 #import "controllers/ControllersWindow.h"
 #import "help/HelpWindow.h"
 #import "debugger/DebuggerWindow.h"
@@ -42,33 +37,9 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     return types;
 }
 
-/* The machine-describing settings, in the order they appear in the Settings
- * window. Each is a libretro core option read when the core loads, so
- * changing one needs the session restarted -- deferred until the window
- * closes, so editing several does not reboot the machine under the user.
- * A popup's tag is its index here. */
-typedef struct {
-    const char *label;
-    const char *key;
-    const char *(*name_at)(int);
-    const char *def;
-} option_row;
-
-static const option_row kOptionRows[] = {
-    {"Model",   "machine",    apple2session_machine_name,    NULL},
-    {"Video",   "video_mode", apple2session_video_mode_name, NULL},
-    {"Slot 3",  "slot3",      apple2session_slot3_name,      "Empty"},
-    {"Slot 4",  "slot4",      apple2session_slot4_name,      "Mockingboard"},
-    {"Slot 5",  "slot5",      apple2session_slot5_name,      "Empty"},
-    {"Slot 6",  "slot6",      apple2session_slot6_name,      "Disk II"},
-    {"Slot 7",  "slot7",      apple2session_slot7_name,      "FujiNet"},
-};
-#define FIRST_SLOT_ROW 2
-#define OPTION_ROW_COUNT ((int)(sizeof(kOptionRows) / sizeof(kOptionRows[0])))
-
 #define TOAST_SECONDS 2.5
 
-@interface AppDelegate () <NSWindowDelegate, NSMenuDelegate, WKUIDelegate, NSTabViewDelegate>
+@interface AppDelegate () <NSWindowDelegate, NSMenuDelegate, WKUIDelegate>
 @end
 
 @implementation AppDelegate {
@@ -80,16 +51,10 @@ static const option_row kOptionRows[] = {
     NSWindow *_logWindow;
     NSTextView *_logView;
     NSTimer *_logTimer;
-    NSWindow *_settingsWindow;
-    BOOL _machineDirty;
-    NSArray<NSArray<NSView *> *> *_apple2Rows;  /* the Settings rows a IIgs has no use for */
-    NSArray<NSArray<NSView *> *> *_iigsRows;    /* ... and the ones only it has */
-    NSGridView *_machineGrid;
+    Apple2SettingsWindow *_settings;
     NSMenu *_mediaMenu, *_disksMenu;
     NSMenuItem *_disksItem;          /* the IIgs's own drives */
-    NSTextField *_externalField;
     Apple2ControllersWindow *_controllers;
-    Apple2InputPane *_inputPane;     /* the Settings window's Input tab */
     NSTextField *_toast;             /* over the picture, fades */
     unsigned _toastGeneration;       /* the pad generation already toasted */
     NSUInteger _toastSerial;
@@ -389,439 +354,40 @@ static const option_row kOptionRows[] = {
     [DebuggerWindow toggleForSession:_session];
 }
 
-/* ---- settings ------------------------------------------------------------
- * Rows write straight through to the shared settings store, the way the GNOME
- * preferences window does -- same keys, same defaults, same option order as
- * the GTK, Qt and Win32 frontends, so a machine configured in one shows up
- * the same in the others. */
-
-- (NSTextField *)sectionLabel:(NSString *)title
-{
-    NSTextField *label = [NSTextField labelWithString:title];
-    label.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
-    return label;
-}
-
-/* A popup over one core option. Its tag is the kOptionRows index, which is
- * how the action finds the key and the name table again. */
-- (NSPopUpButton *)popUpForOptionRow:(int)rowIndex
-{
-    const option_row *row = &kOptionRows[rowIndex];
-    NSPopUpButton *popup = [[NSPopUpButton alloc] init];
-    const char *def = row->def ? row->def : row->name_at(0);
-    const char *current = apple2session_get_str(_session, row->key, def);
-
-    for (int i = 0;; i++) {
-        const char *name = row->name_at(i);
-        if (!name)
-            break;
-        [popup addItemWithTitle:@(name)];
-        if (current && strcmp(name, current) == 0)
-            [popup selectItemAtIndex:i];
-    }
-    popup.tag = rowIndex;
-    popup.target = self;
-    popup.action = @selector(optionChanged:);
-    return popup;
-}
-
-- (void)optionChanged:(id)sender
-{
-    NSPopUpButton *popup = sender;
-    const option_row *row = &kOptionRows[popup.tag];
-    const char *name = row->name_at((int)popup.indexOfSelectedItem);
-    if (!name)
-        return;
-    if (strcmp(name, apple2session_get_str(_session, row->key, "")) == 0)
-        return;
-    apple2session_set_str(_session, row->key, name);
-    _machineDirty = YES;
-    [self showMachineRows];
-}
-
-/* The IIgs has no AppleWin video modes or slot cards, and the others have none
- * of its options. */
-- (void)showMachineRows
-{
-    const BOOL iigs = apple2session_machine_is_iigs(
-        apple2session_get_str(_session, "machine", "")) != 0;
-    for (NSArray<NSView *> *row in _apple2Rows)
-        [_machineGrid cellForView:row[0]].row.hidden = iigs;
-    for (NSArray<NSView *> *row in _iigsRows)
-        [_machineGrid cellForView:row[0]].row.hidden = !iigs;
-}
-
-/* ---- the Apple IIgs's rows ---- */
-
-- (NSPopUpButton *)iigsPopUp:(NSArray<NSString *> *)items selected:(int)sel action:(SEL)action
-{
-    NSPopUpButton *popup = [[NSPopUpButton alloc] init];
-    [popup addItemsWithTitles:items];
-    [popup selectItemAtIndex:sel];
-    popup.target = self;
-    popup.action = action;
-    return popup;
-}
-
-- (void)setMachineInt:(const char *)key fallback:(int)def value:(int)value
-{
-    if (apple2session_get_int(_session, key, def) == value) return;
-    apple2session_set_int(_session, key, value);
-    _machineDirty = YES;
-}
-
-- (void)iigsSpeedChanged:(NSPopUpButton *)sender
-{
-    apple2session_iigs_set_speed(_session, (int)sender.indexOfSelectedItem);
-}
-
-- (void)iigsMemoryChanged:(NSPopUpButton *)sender
-{
-    [self setMachineInt:"iigs_memory" fallback:8
-                  value:apple2session_iigs_memory_size((int)sender.indexOfSelectedItem)];
-}
-
-- (void)iigsRomChanged:(NSPopUpButton *)sender
-{
-    [self setMachineInt:"iigs_rom" fallback:1 value:sender.indexOfSelectedItem == 1 ? 3 : 1];
-}
-
-- (void)iigsBootChanged:(NSPopUpButton *)sender
-{
-    [self setMachineInt:"iigs_hd_first" fallback:0 value:(int)sender.indexOfSelectedItem];
-}
-
-- (void)iigsMonitorChanged:(NSPopUpButton *)sender
-{
-    apple2session_set_int(_session, "iigs_monitor", sender.indexOfSelectedItem == 0);
-    [self applyDisplaySettings];
-}
-
-- (void)iigsBorderChanged:(NSButton *)sender
-{
-    apple2session_iigs_set_border(_session, sender.state == NSControlStateValueOn);
-}
-
-- (NSArray<NSArray<NSView *> *> *)buildIIgsRows
-{
-    NSMutableArray<NSString *> *speeds = [NSMutableArray array];
-    NSMutableArray<NSString *> *sizes = [NSMutableArray array];
-    NSMutableArray<NSString *> *roms = [NSMutableArray array];
-    const char *name;
-    int size = 0;
-    for (int i = 0; (name = apple2session_iigs_speed_name(i)); i++) [speeds addObject:@(name)];
-    for (int i = 0; (name = apple2session_iigs_memory_name(i)); i++) {
-        [sizes addObject:@(name)];
-        if (apple2session_iigs_memory_size(i) == apple2session_get_int(_session, "iigs_memory", 8))
-            size = i;
-    }
-    for (int i = 0; (name = apple2session_iigs_rom_name(_session, i)); i++) [roms addObject:@(name)];
-    NSButton *border = [NSButton checkboxWithTitle:@"" target:self action:@selector(iigsBorderChanged:)];
-    border.state = apple2session_get_int(_session, "iigs_border", 0) ? NSControlStateValueOn
-                                                                     : NSControlStateValueOff;
-    return @[
-        @[ [self sectionLabel:@"Apple IIgs"], [NSTextField labelWithString:@""] ],
-        @[ [NSTextField labelWithString:@"Speed"],
-           [self iigsPopUp:speeds selected:apple2session_iigs_speed(_session)
-                    action:@selector(iigsSpeedChanged:)] ],
-        @[ [NSTextField labelWithString:@"Expansion memory"],
-           [self iigsPopUp:sizes selected:size action:@selector(iigsMemoryChanged:)] ],
-        @[ [NSTextField labelWithString:@"ROM version"],
-           [self iigsPopUp:roms selected:apple2session_get_int(_session, "iigs_rom", 1) == 3
-                    action:@selector(iigsRomChanged:)] ],
-        @[ [NSTextField labelWithString:@"Start from"],
-           [self iigsPopUp:@[ @"FujiNet", @"Hard disk image" ]
-                  selected:apple2session_get_int(_session, "iigs_hd_first", 0) != 0
-                    action:@selector(iigsBootChanged:)] ],
-        @[ [NSTextField labelWithString:@"Monitor"],
-           [self iigsPopUp:@[ @"AppleColor RGB", @"Sharp pixels" ]
-                  selected:apple2session_get_int(_session, "iigs_monitor", 1) == 0
-                    action:@selector(iigsMonitorChanged:)] ],
-        @[ [NSTextField labelWithString:@"Border"], border ],
-    ];
-}
-
-- (NSPopUpButton *)popUpForIntKey:(const char *)key
-                         fallback:(int)def
-                            items:(NSArray<NSString *> *)items
-{
-    NSPopUpButton *popup = [[NSPopUpButton alloc] init];
-    [popup addItemsWithTitles:items];
-    NSInteger current = apple2session_get_int(_session, key, def);
-    if (current < 0 || current >= (NSInteger)items.count)
-        current = def;
-    [popup selectItemAtIndex:current];
-    popup.identifier = @(key);
-    popup.target = self;
-    popup.action = @selector(displaySettingChanged:);
-    return popup;
-}
-
-- (NSButton *)checkBoxForKey:(const char *)key fallback:(int)def
-{
-    NSButton *box =
-        [NSButton checkboxWithTitle:@""
-                             target:self
-                             action:@selector(displaySettingChanged:)];
-    box.state = apple2session_get_int(_session, key, def)
-                    ? NSControlStateValueOn
-                    : NSControlStateValueOff;
-    box.identifier = @(key);
-    return box;
-}
-
-/* Scanlines is a libretro core option (like Model/Video/slots above), so it
- * needs a restart -- unlike the rest of Display, which applies live. */
-- (NSButton *)checkBoxForScanlines
-{
-    NSButton *box =
-        [NSButton checkboxWithTitle:@""
-                             target:self
-                             action:@selector(scanlinesChanged:)];
-    box.state = apple2session_get_int(_session, "scanlines", 1)
-                    ? NSControlStateValueOn
-                    : NSControlStateValueOff;
-    return box;
-}
-
-- (void)scanlinesChanged:(id)sender
-{
-    NSButton *box = sender;
-    int on = box.state == NSControlStateValueOn ? 1 : 0;
-    apple2session_set_int(_session, "scanlines", on);
-    /* Smoothing is no longer its own control; it just follows scanlines. */
-    apple2session_set_int(_session, "smooth_scaling", on);
-    _machineDirty = YES;
-    [self applyDisplaySettings];
-}
-
-/* The Use external FujiNet switch: the address field is live only with it on. */
-- (void)externalChanged:(id)sender
-{
-    NSButton *box = sender;
-    int on = box.state == NSControlStateValueOn ? 1 : 0;
-    apple2session_set_int(_session, "fujinet_external", on);
-    _externalField.enabled = on != 0;
-    _machineDirty = YES;
-}
-
-/* The external-FujiNet address field: valid text (or none, meaning
- * 127.0.0.1:1985) is saved; anything else is shown in red and not saved. */
-- (void)externalAddrChanged:(id)sender
-{
-    NSTextField *field = sender;
-    NSString *text = [field.stringValue
-        stringByTrimmingCharactersInSet:NSCharacterSet
-                                            .whitespaceAndNewlineCharacterSet];
-    char host[64];
-    int port;
-    if (apple2session_parse_hostport(text.UTF8String, host, sizeof host,
-                                     &port) != 0) {
-        field.textColor = NSColor.systemRedColor;
-        return;
-    }
-    field.textColor = NSColor.controlTextColor;
-    apple2session_set_str(_session, "fujinet_external_addr", text.UTF8String);
-    _machineDirty = YES;
-}
-
-/* The display options, unlike the machine ones, apply live. */
-- (void)displaySettingChanged:(id)sender
-{
-    NSControl *control = sender;
-    int value;
-
-    if ([control isKindOfClass:[NSPopUpButton class]])
-        value = (int)((NSPopUpButton *)control).indexOfSelectedItem;
-    else
-        value = ((NSButton *)control).state == NSControlStateValueOn ? 1 : 0;
-
-    apple2session_set_int(_session, control.identifier.UTF8String, value);
-    [self applyDisplaySettings];
-}
-
-- (void)showSettings:(id)sender
-{
-    (void)sender;
-    if (_settingsWindow) {
-        [_settingsWindow makeKeyAndOrderFront:nil];
-        return;
-    }
-
-    NSMutableArray<NSArray<NSView *> *> *rows = [NSMutableArray array];
-    [rows addObject:@[
-        [self sectionLabel:@"Machine"], [NSTextField labelWithString:@""]
-    ]];
-    for (int i = 0; i < OPTION_ROW_COUNT; i++) {
-        if (i == FIRST_SLOT_ROW)
-            [rows addObject:@[
-                [self sectionLabel:@"Slots"], [NSTextField labelWithString:@""]
-            ]];
-        [rows addObject:@[
-            [NSTextField labelWithString:@(kOptionRows[i].label)],
-            [self popUpForOptionRow:i]
-        ]];
-    }
-    /* everything after the model: the video mode, the Slots title, the slots */
-    _apple2Rows = [rows subarrayWithRange:NSMakeRange(2, rows.count - 2)];
-    _iigsRows = [self buildIIgsRows];
-    [rows addObjectsFromArray:_iigsRows];
-    _externalField = [NSTextField textFieldWithString:@(
-        apple2session_get_str(_session, "fujinet_external_addr", ""))];
-    _externalField.placeholderString = @"0.0.0.0:1985";
-    _externalField.preferredMaxLayoutWidth = 240;
-    _externalField.enabled =
-        apple2session_get_int(_session, "fujinet_external", 0) != 0;
-    _externalField.target = self;
-    _externalField.action = @selector(externalAddrChanged:);
-    [_externalField.cell setSendsActionOnEndEditing:YES];
-    NSButton *externalBox =
-        [NSButton checkboxWithTitle:@""
-                             target:self
-                             action:@selector(externalChanged:)];
-    externalBox.state = apple2session_get_int(_session, "fujinet_external", 0)
-                            ? NSControlStateValueOn
-                            : NSControlStateValueOff;
-    [rows addObject:@[
-        [self sectionLabel:@"FujiNet"], [NSTextField labelWithString:@""]
-    ]];
-    [rows addObject:@[
-        [NSTextField labelWithString:@"Use external FujiNet"], externalBox
-    ]];
-    [rows addObject:@[
-        [NSTextField labelWithString:@"Listen address:port"], _externalField
-    ]];
-    [rows addObject:@[
-        [self sectionLabel:@"Display"], [NSTextField labelWithString:@""]
-    ]];
-    [rows addObject:@[
-        [NSTextField labelWithString:@"Aspect ratio"],
-        [self popUpForIntKey:"aspect_mode"
-                    fallback:0
-                       items:@[
-                           @"TV (4:3)", @"Square pixels", @"Integer scale"
-                       ]]
-    ]];
-    [rows addObject:@[
-        [NSTextField labelWithString:@"Scanlines"], [self checkBoxForScanlines]
-    ]];
-
-    NSGridView *grid = [NSGridView gridViewWithViews:rows];
-    grid.rowSpacing = 8;
-    grid.columnSpacing = 12;
-    [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
-    _machineGrid = grid;
-
-    NSTextField *note = [NSTextField
-        labelWithString:@"FujiNet lives in slot 7, the bootable SmartPort "
-                        @"slot the //e scans before the Disk ][ in slot 6.\n"
-                        @"An external FujiNet connects to the address above "
-                        @"(0.0.0.0 accepts the network).\n"
-                        @"Aspect ratio, and the IIgs's Speed and Border, apply "
-                        @"immediately. Machine options and Scanlines take effect when this window is "
-                        @"closed."];
-    note.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
-    note.textColor = NSColor.secondaryLabelColor;
-
-    NSStackView *root = [NSStackView stackViewWithViews:@[ grid, note ]];
-    root.orientation = NSUserInterfaceLayoutOrientationVertical;
-    root.alignment = NSLayoutAttributeLeading;
-    root.spacing = 12;
-    root.edgeInsets = NSEdgeInsetsMake(16, 16, 16, 16);
-
-    _settingsWindow = [[NSWindow alloc]
-        initWithContentRect:NSMakeRect(0, 0, 660, 580)
-                  styleMask:NSWindowStyleMaskTitled |
-                            NSWindowStyleMaskClosable |
-                            NSWindowStyleMaskMiniaturizable
-                    backing:NSBackingStoreBuffered
-                      defer:NO];
-    _settingsWindow.title = @"Settings";
-    _settingsWindow.releasedWhenClosed = NO;
-    _settingsWindow.delegate = self;
-    {
-        /* two tabs: the machine's options over a strip with the Help button,
-         * and Input (gamepads and the controller) */
-        NSButton *helpBtn = Apple2HelpButton(@"prefs/Machine");
-        NSStackView *wrap = [NSStackView stackViewWithViews:@[root, helpBtn]];
-        wrap.orientation = NSUserInterfaceLayoutOrientationVertical;
-        wrap.alignment = NSLayoutAttributeLeading;
-        wrap.edgeInsets = NSEdgeInsetsMake(0, 16, 12, 16);
-        const NSSize fit = [wrap fittingSize];   /* with every row, so either set fits */
-        const CGFloat machineH = fit.height > 330 ? fit.height : 330;
-        NSView *machineView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 640, machineH)];
-        [wrap setFrame:NSMakeRect(0, machineH - fit.height, fit.width, fit.height)];
-        /* AppKit resizes a tab's view to the tab; the options stay at the top */
-        [wrap setAutoresizingMask:NSViewMinYMargin];
-        [machineView addSubview:wrap];
-
-        __weak AppDelegate *weakSelf = self;
-        [_inputPane stop];
-        _inputPane = [[Apple2InputPane alloc]
-            initWithSession:_session
-                   controls:^(BOOL open) {
-                       AppDelegate *strong = weakSelf;
-                       if (!strong) return;
-                       if (open) {
-                           [strong->_controllers show];
-                       } else {
-                           [strong->_controllers refresh];
-                           [strong showToast:@"Default controls restored"];
-                       }
-                   }
-                    changed:^{
-                        AppDelegate *strong = weakSelf;
-                        if (strong) [strong->_controllers refresh];
-                    }
-                    restart:^{
-                        AppDelegate *strong = weakSelf;
-                        if (strong) strong->_machineDirty = YES;
-                    }];
-
-        NSTabView *tabs = [[NSTabView alloc] initWithFrame:NSMakeRect(0, 0, 660, 580)];
-        tabs.delegate = self;
-        NSTabViewItem *machineItem = [[NSTabViewItem alloc] initWithIdentifier:@"machine"];
-        machineItem.label = @"Machine";
-        machineItem.view = machineView;
-        [tabs addTabViewItem:machineItem];
-        NSTabViewItem *inputItem = [[NSTabViewItem alloc] initWithIdentifier:@"input"];
-        inputItem.label = @"Input";
-        inputItem.view = _inputPane.view;
-        [tabs addTabViewItem:inputItem];
-        _settingsWindow.contentView = tabs;
-        Apple2SetHelpContext(_settingsWindow, @"prefs/Machine");
-        [self showMachineRows];
-    }
-    [_settingsWindow center];
-    [_settingsWindow makeKeyAndOrderFront:nil];
-}
-
-/* Command+? and the Help button follow the tab. */
-- (void)tabView:(NSTabView *)tabView didSelectTabViewItem:(NSTabViewItem *)item
-{
-    (void)tabView;
-    Apple2SetHelpContext(_settingsWindow, [item.identifier isEqual:@"input"] ? @"prefs/Input" : @"prefs/Machine");
-}
-
 /* The mouse is the desktop's again once the picture has lost the keyboard. */
 - (void)windowDidResignKey:(NSNotification *)note
 {
     if (note.object == _window) [_display setCaptured:NO];
 }
 
-/* Machine options are collected while the window is open and applied in one
- * restart when it closes. */
-- (void)windowWillClose:(NSNotification *)note
+/* ---- settings ------------------------------------------------------------ */
+
+- (void)buildSettings
 {
-    if (note.object == _settingsWindow) {
-        [_settingsWindow makeFirstResponder:nil]; /* commit a field edit */
-        [_inputPane stop];
-        _inputPane = nil;
-    }
-    if (note.object != _settingsWindow || !_machineDirty)
-        return;
-    _machineDirty = NO;
-    [self restartSession];
+    __weak AppDelegate *weakSelf = self;
+    _settings = [[Apple2SettingsWindow alloc] initWithSession:_session];
+    _settings.onDisplay = ^{ [weakSelf applyDisplaySettings]; };
+    _settings.onRestart = ^{ [weakSelf restartSession]; };
+    _settings.onController = ^{
+        AppDelegate *strong = weakSelf;
+        if (strong) [strong->_controllers refresh];
+    };
+    _settings.onControls = ^(BOOL open) {
+        AppDelegate *strong = weakSelf;
+        if (!strong) return;
+        if (open) {
+            [strong->_controllers show];
+        } else {
+            [strong->_controllers refresh];
+            [strong showToast:@"Default controls restored"];
+        }
+    };
+}
+
+- (void)showSettings:(id)sender
+{
+    (void)sender;
+    [_settings show];
 }
 
 /* ---- menus --------------------------------------------------------------- */
@@ -1000,6 +566,7 @@ static const option_row kOptionRows[] = {
         beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical)
                           reason:@"Emulating an Apple II"];
     [self buildMenus];
+    [self buildSettings];
 
     NSRect frame = NSMakeRect(0, 0, 1120, 900);
     _window = [[NSWindow alloc]
@@ -1067,6 +634,8 @@ static const option_row kOptionRows[] = {
         [DebuggerWindow showForSession:_session];
     if (getenv("APPLE2_OPEN_CONTROLLERS"))
         [_controllers toggle];
+    if (getenv("APPLE2_OPEN_PREFS"))         /* =Input: on that pane */
+        [_settings showPane:@(getenv("APPLE2_OPEN_PREFS"))];
 }
 
 /* ---- Controllers window -------------------------------------------------------- */
