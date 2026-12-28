@@ -62,6 +62,13 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.16.0" date="2026-12-28">
+      <description>
+        <p>
+          The Machine menu has the key combinations of the machine that is running. On an Apple IIgs: Reboot, Startup Options (the ROM's menu, with the Control Panel) and Desk Accessories. On an Apple //e: Reboot and Self-Test.
+        </p>
+      </description>
+    </release>
     <release version="0.15.1" date="2026-12-27">
       <description>
         <p>
