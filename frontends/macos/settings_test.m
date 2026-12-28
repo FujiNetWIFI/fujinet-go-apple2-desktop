@@ -134,16 +134,15 @@ static void savePicture(NSView *view, id<NSAppearanceCustomization> host, NSStri
                    bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
                   colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
     rep.size = all.size;
-    [view cacheDisplayInRect:all toBitmapImageRep:rep];
-    /* the window's own background, where the views leave it to the window */
+    /* the window's own background first: the toolbar's highlight blends with it */
     [NSGraphicsContext saveGraphicsState];
     NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
     [look performAsCurrentDrawingAppearance:^{
         [NSColor.windowBackgroundColor set];
-        NSRectFillUsingOperation(NSMakeRect(0, 0, NSWidth(all), NSHeight(all)),
-                                 NSCompositingOperationDestinationOver);
+        NSRectFill(NSMakeRect(0, 0, NSWidth(all), NSHeight(all)));
     }];
     [NSGraphicsContext restoreGraphicsState];
+    [view cacheDisplayInRect:all toBitmapImageRep:rep];
     NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
     check(png && [png writeToFile:path atomically:YES],
           [@"could not write " stringByAppendingString:path]);
@@ -212,6 +211,12 @@ static void testWindow(apple2session *session, NSString *apple2, NSString *iigs,
               [NSString stringWithFormat:@"the window moved once it was open: %@, then %@ (screen %@)",
                   NSStringFromRect(opened), NSStringFromRect(settings.window.frame),
                   NSStringFromRect(settings.window.screen.visibleFrame)]);
+        if (NSIsEmptyRect(settings.window.screen.frame)) {
+            /* the CI machine: AppKit moves the window below a menu bar that is
+             * not there, but only the second time it comes to the front */
+            if (!isIIgs) printf("no screen: the window's place is taken once it settles\n");
+            [settings showPane:@"Machine"];
+        }
         const CGFloat top = NSMaxY(settings.window.frame);
         const CGFloat tall = NSHeight(settings.window.frame);
         if (isIIgs) {
