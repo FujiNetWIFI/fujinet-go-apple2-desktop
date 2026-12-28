@@ -375,6 +375,11 @@ static const option_row kOptionRows[] = {
     toolbar.displayMode = NSToolbarDisplayModeIconAndLabel;
     _window.toolbarStyle = NSWindowToolbarStylePreference;
     _window.toolbar = toolbar;
+    toolbar.selectedItemIdentifier = _shown;
+    /* the toolbar takes its height now, not once the window is on the screen,
+     * where it would move the top edge */
+    [_window layoutIfNeeded];
+    [_window displayIfNeeded];
 }
 
 /* Command+? and the Help button follow the pane, and the model. */

@@ -206,6 +206,12 @@ static void testWindow(apple2session *session, NSString *apple2, NSString *iigs,
         const BOOL isIIgs = model == iigs;
         [settings showPane:@"Machine"];
         check(settings.window.visible, @"the window is on the screen");
+        const NSRect opened = settings.window.frame;
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+        check(NSEqualRects(opened, settings.window.frame),
+              [NSString stringWithFormat:@"the window moved once it was open: %@, then %@ (screen %@)",
+                  NSStringFromRect(opened), NSStringFromRect(settings.window.frame),
+                  NSStringFromRect(settings.window.screen.visibleFrame)]);
         const CGFloat top = NSMaxY(settings.window.frame);
         const CGFloat tall = NSHeight(settings.window.frame);
         if (isIIgs) {
@@ -219,7 +225,8 @@ static void testWindow(apple2session *session, NSString *apple2, NSString *iigs,
         for (NSString *pane in [Apple2SettingsWindow paneNames]) {
             [settings showPane:pane];
             check(fabs(NSMaxY(settings.window.frame) - top) < 1.0,
-                  [whereIs(pane, isIIgs) stringByAppendingString:@": the top edge moved"]);
+                  [NSString stringWithFormat:@"%@: the top edge moved from %.1f: %@", whereIs(pane, isIIgs),
+                      top, NSStringFromRect(settings.window.frame)]);
             [settings.window layoutIfNeeded];
             checkLayout(settings.pane, settings.window.contentView, whereIs(pane, isIIgs));
             if (folder && (!isIIgs || [pane isEqual:@"Machine"]))     /* with the toolbar */
@@ -336,9 +343,9 @@ int main(int argc, const char *argv[])
         NSString *folder = argc > 1 ? @(argv[1]) : nil;
         NSDictionary *login = CFBridgingRelease(CGSessionCopyCurrentDictionary());
         const int whole = runChild(argv[0], "--window", folder);
-        if (whole == 0) return 0;
+        if (whole != -1) return whole;
         if (login) return 1;
-        fprintf(stderr, "no login session, and no window (%d): the panes by themselves\n", whole);
+        fprintf(stderr, "no login session, and no window: the panes by themselves\n");
         const int views = runChild(argv[0], "--views", folder);
         if (views == -1) {
             fprintf(stderr, "SKIP: AppKit does not run here\n");
