@@ -585,6 +585,23 @@ patch("src/main.cpp", [
         '  #endif\n'
         '#endif /* !FUJINET_EMBEDDED */\n',
     ),
+    # main_setup() runs again at every power cycle, in the same process: the
+    # bus still holds the modem and the printer, and a second pair would come
+    # before the disks, so that disk 1 is no longer the first unit.
+    (
+        '    iwmModem *sioR;\n',
+        '    static iwmModem *sioR = nullptr;\n',
+    ),
+    (
+        '    sioR = new iwmModem(ptrfs, Config.get_modem_sniffer_enabled());\n',
+        '    if (!sioR) sioR = new iwmModem(ptrfs, Config.get_modem_sniffer_enabled());\n',
+    ),
+    (
+        '    iwmPrinter *ptr = new iwmPrinter(ptrfs, ptype);\n',
+        '    static iwmPrinter *ptr = nullptr;\n'
+        '    if (!ptr) ptr = new iwmPrinter(ptrfs, ptype);\n'
+        '    else ptr->set_printer_type(ptype);\n',
+    ),
 ])
 
 # --- fnSystem: clear_shutdown_request() + embedded reboot guard -----------

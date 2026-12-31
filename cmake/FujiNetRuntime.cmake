@@ -77,6 +77,21 @@ if(WITH_FUJINET)
     COMMENT "Re-staging and rebuilding the FujiNet runtime"
     USES_TERMINAL
     VERBATIM)
+
+  # Here because it needs the runtime; core/ is configured before this.
+  if(NOT WIN32)
+    add_executable(fujinet_restart_test core/tests/fujinet_restart_test.c)
+    target_link_libraries(fujinet_restart_test apple2session)
+    target_include_directories(fujinet_restart_test PRIVATE core/src core/iigs)
+    foreach(_machine "Enhanced Apple //e" "Apple IIgs")
+      string(MAKE_C_IDENTIFIER "${_machine}" _name)
+      add_test(NAME fujinet_restart_${_name}
+               COMMAND fujinet_restart_test "${_machine}" "${FUJINET_LIB}" "${FUJINET_OUT}")
+      # Alone: other tests open the same port, which is fixed.
+      set_tests_properties(fujinet_restart_${_name} PROPERTIES
+                           SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL TRUE)
+    endforeach()
+  endif()
 endif()
 
 # Install the runtime: whatever this build produced, or a tree left by an

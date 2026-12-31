@@ -135,7 +135,7 @@ retro_keyboard_event_t g_keyboard_cb = nullptr;
 std::mutex g_sp_mutex;
 Apple2SpTraceSink g_sp_sink = nullptr;
 void* g_sp_user = nullptr;
-std::atomic<int> g_sp_devices{0};
+std::atomic<bool> g_core_up{false};
 
 void sp_trace(int kind, uint8_t seq, const uint8_t* buf, size_t len) {
     std::lock_guard<std::mutex> lock(g_sp_mutex);
@@ -359,19 +359,18 @@ int apple2host_core_start(void) {
     g_fps = av.timing.fps;
     LOGI("core started: %dx%d @ %.2ffps, %.0fHz audio",
          g_width, g_height, av.timing.fps, av.timing.sample_rate);
+    g_core_up = true;
     return 1;
 }
 
 void apple2host_core_run_frame(void) {
     retro_run();
-    // The Listener's map is the card's to read, on this thread.
-    g_sp_devices = fngo_sp_device_count();
 }
 
 void apple2host_core_stop(void) {
     retro_unload_game();
     retro_deinit();
-    g_sp_devices = 0;
+    g_core_up = false;
     // Drop the core's keyboard callback: it points into core state that
     // retro_deinit has just torn down, so a key injected before the next
     // core_start re-registers it would jump through a stale pointer. Cleared
@@ -397,7 +396,9 @@ void apple2host_set_sp_trace(Apple2SpTraceSink sink, void* user) {
     if (fngo_sp_trace_hook != sp_trace) fngo_sp_trace_hook = sp_trace;
 }
 
-int apple2host_fujinet_devices(void) { return g_sp_devices; }
+// Read as it is, so it is right while the debugger holds the machine too. The
+// Listener outlives the core, and guards its map.
+int apple2host_fujinet_devices(void) { return g_core_up ? fngo_sp_device_count() : 0; }
 
 void apple2host_set_slip_listener(const char* host, int port) {
     std::snprintf(fngo_sp_listen_host, sizeof(fngo_sp_listen_host), "%s",
@@ -479,7 +480,6 @@ void apple2host_present_screen(void) { GetFrame().VideoPresentScreen(); }
 void apple2host_step_end(void) {
     GetFrame().VideoPresentScreen();
     fngo_run_audio();
-    g_sp_devices = fngo_sp_device_count();
 }
 
 void apple2host_set_access_hook(Apple2AccessHook hook) { fngo_dbg_access = hook; }

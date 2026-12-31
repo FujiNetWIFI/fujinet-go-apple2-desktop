@@ -748,6 +748,33 @@ void apple2session_default_opts(apple2session *s,
     opts->enable_gamepad = apple2session_get_int(s, "enable_gamepad", 1);
 }
 
+/* The card finds FujiNet's devices with a scan of its own, which starts when
+ * FujiNet connects and can end after fujinet_start returns. A machine that asks
+ * slot 7 before that is told there is nothing there, and stays at its name. */
+#define FUJINET_SCAN_MS 5000
+#define FUJINET_GONE_MS 1000
+static void fujinet_wait_devices(apple2session *s, int there, int limit_ms)
+{
+    const unsigned long start_us = (unsigned long)read_timer_us();   /* wraps where long is 32 bits */
+    const struct timespec step = { 0, 5000000L };
+    if (!apple2session_fujinet_slot(s)) return;     /* no card to look */
+    while ((s->mach->fujinet_devices() > 0) != there && !s->stop_flag &&
+           (unsigned long)read_timer_us() - start_us < limit_ms * 1000UL)
+        nanosleep(&step, NULL);
+}
+
+/* Start, or restart, the built-in FujiNet and wait until the card has it. */
+static int fujinet_bring_up(apple2session *s)
+{
+    if (s->fujinet_running) {
+        fujinet_stop(s);
+        fujinet_wait_devices(s, 0, FUJINET_GONE_MS);
+    }
+    if (fujinet_start(s) != 0) return -1;
+    fujinet_wait_devices(s, 1, FUJINET_SCAN_MS);
+    return 0;
+}
+
 int apple2session_start(apple2session *s, const apple2session_start_opts *opts)
 {
     pthread_mutex_lock(&s->lifecycle_mtx);
@@ -881,14 +908,15 @@ int apple2session_start(apple2session *s, const apple2session_start_opts *opts)
         if (!s->fujinet_external && opts->enable_fujinet) {
             /* A missing or broken runtime is not fatal: the machine still
              * boots, just with no FujiNet device on the bus. */
-            if (fujinet_start(s) == 0) {
+            if (fujinet_bring_up(s) == 0) {
                 /* The Apple II finishes its boot-slot scan in about a second,
                  * long before FujiNet has finished connecting -- so it finds
                  * no SmartPort device and falls through to whatever is in a
                  * lower slot. fujinet_start only returns once the runtime is
-                 * up and its SLIP client has attached, so this is exactly the
-                 * moment to restart the machine and let the //e autostart ROM
-                 * find the device this time. */
+                 * up, its SLIP client has attached and the card has found its
+                 * devices, so this is exactly the moment to restart the
+                 * machine and let the //e autostart ROM find the device this
+                 * time. */
                 s->reset_request = 2; /* cold: re-runs the boot scan */
             }
         }
@@ -1012,8 +1040,7 @@ void apple2session_reset(apple2session *s, int mode)
      * matching real hardware -- it does not power-cycle peripheral cards. An
      * external FujiNet is not ours to restart (fujinet_running is 0 then). */
     if (mode && s->fujinet_running) {
-        fujinet_stop(s);
-        fujinet_start(s); /* not fatal if it fails; the machine still reboots */
+        fujinet_bring_up(s); /* not fatal if it fails; the machine still reboots */
     }
 
     /* Latched here and applied by the emulator thread between frames. */
