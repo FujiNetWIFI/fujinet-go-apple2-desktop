@@ -65,7 +65,7 @@
     <release version="0.16.1" date="2026-12-30">
       <description>
         <p>
-          GS/OS starts from FujiNet again after a power cycle; it stopped with "Unable to load START.GS.OS file". A busy computer can no longer leave the machine at its name instead of starting CONFIG.
+          GS/OS starts from FujiNet again after a power cycle; it stopped with "Unable to load START.GS.OS file". A busy computer can no longer leave the machine at its name instead of starting CONFIG. A power cycle while the machine is reading from FujiNet no longer crashes the app or stops it for ten seconds.
         </p>
       </description>
     </release>

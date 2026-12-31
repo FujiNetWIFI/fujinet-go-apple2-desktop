@@ -364,7 +364,7 @@ def apply_all(root):
     patch(root, "source/devrelay/service/Requestor.cpp", [
         (
             "uint8_t Requestor::request_number_ = 0;\n",
-            "uint8_t Requestor::request_number_ = 0;\n"
+            "std::atomic<uint8_t> Requestor::request_number_{0};\n"
             "\n"
             "// [fujinet-go-apple2-desktop] The debugger's FujiNet trace (kind 0 a\n"
             "// request, 1 its reply, 2 no reply in time) and the device count for its\n"
@@ -583,13 +583,89 @@ def apply_all(root):
         ),
         (
             "\tstd::vector<std::pair<uint8_t, Connection *>> connections;\n",
-            "\tstd::vector<std::pair<uint8_t, Connection *>> connections;\n"
+            "\tstd::vector<std::pair<uint8_t, std::shared_ptr<Connection>>> connections;\n"
             "\tstd::lock_guard<std::mutex> lock(map_mutex_);\n",
         ),
         (
             "void Listener::connection_closed(Connection *connection)\n{\n",
             "void Listener::connection_closed(Connection *connection)\n{\n"
             "\tstd::lock_guard<std::mutex> lock(map_mutex_);\n",
+        ),
+    ])
+
+    # -- 19: FujiNet going away in the middle of a call -----------------------
+    # A power cycle restarts FujiNet while the Apple II runs, and may be asking
+    # it for a block. Upstream then uses a freed Connection, or none, or waits
+    # ten seconds for a reply that cannot come. Hold the Connection for as long
+    # as it is used, and answer "no reply" as soon as it has closed.
+    patch(root, "source/devrelay/service/Listener.h", [
+        (
+            "\tstd::vector<std::pair<uint8_t, Connection *>> get_all_connections() const;\n",
+            "\tstd::vector<std::pair<uint8_t, std::shared_ptr<Connection>>> get_all_connections() const;\n",
+        ),
+    ])
+    patch(root, "source/devrelay/service/Listener.cpp", [
+        (
+            "std::vector<std::pair<uint8_t, Connection *>> Listener::get_all_connections() const\n",
+            "std::vector<std::pair<uint8_t, std::shared_ptr<Connection>>> Listener::get_all_connections() const\n",
+        ),
+        (
+            "connections.emplace_back(kv.first, kv.second.connection.get());",
+            "connections.emplace_back(kv.first, kv.second.connection);",
+        ),
+        (
+            "Requestor::send_request(request, id_and_connection.second);",
+            "Requestor::send_request(request, id_and_connection.second.get());",
+        ),
+        # It may have closed during the scan, after its read thread had already
+        # taken it out of the map.
+        (
+            "\t\tif (still_scanning)\n\t\t\tdevice_id++;\n\t}\n",
+            "\t\tif (still_scanning)\n\t\t\tdevice_id++;\n\t}\n"
+            "\tif (!conn->is_connected()) connection_closed(conn.get());\n",
+        ),
+    ])
+    patch(root, "source/devrelay/service/Connection.h", [
+        (
+            "{ is_connected_ = is_connected; }",
+            "\n\t{\n"
+            "\t\t{\n\t\t\tstd::lock_guard<std::mutex> lock(data_mutex_);\n"
+            "\t\t\tis_connected_ = is_connected;\n\t\t}\n"
+            "\t\tdata_cv_.notify_all();\n\t}",
+        ),
+    ])
+    patch(root, "source/devrelay/service/Connection.cpp", [
+        (
+            "\tif (!data_cv_.wait_for(lock, timeout, [this, request_id]() { return data_map_.count(request_id) > 0; }))\n",
+            "\tdata_cv_.wait_for(lock, timeout, [this, request_id]() { return data_map_.count(request_id) > 0 || !is_connected_; });\n"
+            "\tif (data_map_.count(request_id) == 0)\n",
+        ),
+    ])
+    patch(root, "source/devrelay/service/Requestor.cpp", [
+        (
+            "\t// Send the serialized request\n",
+            "\tif (!connection || !connection->is_connected()) return nullptr;\n\n"
+            "\t// Send the serialized request\n",
+        ),
+        # The scan and the machine both number requests, on their own threads.
+        (
+            "\tconst uint8_t current_number = request_number_;\n"
+            "\trequest_number_ = (request_number_ + 1) % 256;\n"
+            "\treturn current_number;\n",
+            "\treturn request_number_++;\n",
+        ),
+    ])
+    patch(root, "source/devrelay/service/Requestor.h", [
+        ("\tstatic uint8_t request_number_;\n", "\tstatic std::atomic<uint8_t> request_number_;\n"),
+        ("#include <memory>\n", "#include <atomic>\n#include <memory>\n"),
+    ])
+    patch(root, "source/SmartPortOverSlip.cpp", [
+        (
+            "\tconst auto &status_data = response->get_data();\n",
+            "\tif (!response)\n\t{\n"
+            "\t\tregs.a = 0x27;\n\t\tregs.x = 0;\n\t\tregs.y = 0;\n"
+            "\t\treturn;\n\t}\n"
+            "\tconst auto &status_data = response->get_data();\n",
         ),
     ])
 
